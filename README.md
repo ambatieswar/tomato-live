@@ -33,6 +33,8 @@ Open `http://127.0.0.1:8000/docs`. `docker compose up --build -d` starts API, Po
 | Variable | Purpose | Default |
 |---|---|---|
 | `DATABASE_URL` | SQLAlchemy URL | `sqlite:///./tomato.db` |
+| `DATABASE_POOL_SIZE` | Persistent SQLAlchemy connections per process (PostgreSQL) | `20` |
+| `DATABASE_MAX_OVERFLOW` | Temporary PostgreSQL connections above the pool size | `20` |
 | `JWT_SECRET` | JWT signing secret | dev-only; replace it |
 | `JWT_EXPIRE_MINUTES` | Token lifetime | `1440` |
 | `PAYMENT_WEBHOOK_SECRET` | HMAC secret | `whsec_aiopen_r2_test` |
@@ -84,6 +86,20 @@ Application and request-validation errors use `detail.code` and `detail.message`
 ## Evaluator test actors
 
 For an evaluation deployment only, set `ENABLE_EVAL_ACTORS=true`. Call `POST /api/eval/actors` with rider, restaurant, customer counts and `near` coordinates. Its response creates temporary test users and returns role-scoped bearer tokens; use those tokens as the evaluation login credentials. Keep the flag off outside the evaluation window.
+
+Example request:
+
+```json
+{
+  "riders": 2,
+  "restaurants": 1,
+  "customers": 1,
+  "near": {"lat": 17.385, "lng": 78.4867},
+  "rider_capacity": 2
+}
+```
+
+Use each returned actor's `token` as a `Bearer` token for that role. There are no shared or hard-coded evaluator passwords; generated actors are disposable test identities.
 
 ## Payment webhook signing
 The signature is `X-Signature: t=<unix seconds>,v1=<hex>`, where `hex = HMAC_SHA256(secret, f"{t}." + raw_body)`. Sign the exact bytes sent; changing whitespace after signing invalidates the signature. Webhook `id` is the idempotency key and `data.amount` must exactly match the order total (2 decimal places).

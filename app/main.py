@@ -54,7 +54,7 @@ def distance_km(a_lat,a_lng,b_lat,b_lng):
 def rider_online(r: Rider):
     seen = r.last_seen
     if seen.tzinfo is None: seen=seen.replace(tzinfo=timezone.utc)
-    return (now_utc()-seen).total_seconds() <= settings.rider_silence_seconds
+    return (now_utc()-seen).total_seconds() < settings.rider_silence_seconds
 
 def release_offer_reservations(db: Session, offers: list[Offer]):
     counts={}

@@ -46,6 +46,13 @@ This challenge implementation has a Redis Streams worker consumer group and a da
 - Cancellation/delivery decrements persisted rider load and recalculates availability.
 - SQLite is sufficient for isolated tests but has weaker concurrency semantics than PostgreSQL.
 
+## Data model
+- `users` stores customer, restaurant, rider, and admin identities; `restaurants` and `riders` associate operational records with users.
+- `orders` reference a customer, restaurant, and optional assigned rider; `(customer_id, idempotency_key)` is unique.
+- `offers` reference an order and rider; a partial unique index allows at most one `PENDING` offer per order.
+- `riders.active_load` tracks assigned deliveries and `riders.reserved_load` tracks pending offers, so available capacity is `capacity - active_load - reserved_load`.
+- `payment_events` deduplicates verified webhook event IDs. `location_pings` keeps bounded diagnostic history while current coordinates are stored on `riders` and mirrored to Redis GEO. `support_logs` records grounded delay classifications.
+
 ## Verification status
 The repository has 28 tests covering authentication, lifecycle, idempotency, signed webhooks, dispatch, locations, tracking, evaluation actors, and grounded support. PostgreSQL integration, Redis GEO, and worker-container execution are tested locally. Real payment-provider behavior and hosted deployment are not tested.
 

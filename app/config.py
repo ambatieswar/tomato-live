@@ -2,6 +2,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     database_url: str = "sqlite:///./tomato.db"
+    database_pool_size: int = 20
+    database_max_overflow: int = 20
     jwt_secret: str = "dev-only-change-me"
     jwt_expire_minutes: int = 1440
     payment_webhook_secret: str = "whsec_aiopen_r2_test"

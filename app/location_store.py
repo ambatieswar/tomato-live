@@ -88,7 +88,7 @@ def nearby_rider_ids(longitude: float, latitude: float, radius_km: float):
         fresh = []
         stale = []
         for rider_id, seen in zip(members, timestamps):
-            if seen is not None and now - float(seen) <= settings.rider_silence_seconds:
+            if seen is not None and now - float(seen) < settings.rider_silence_seconds:
                 fresh.append(rider_id)
             else:
                 stale.append(rider_id)

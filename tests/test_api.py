@@ -10,7 +10,7 @@ import pytest
 
 from app.config import settings
 from app.db import SessionLocal
-from app.models import Offer, Order, Rider
+from app.models import Offer, Order, Rider, User
 from app.security import create_token
 
 
@@ -107,6 +107,49 @@ def test_expired_jwt_is_rejected(client):
     )
     assert response.status_code == 401
     assert response.json()["detail"]["code"] == "invalid_token"
+
+
+def test_admin_role_is_authorized_but_not_self_registerable(client):
+    registration = client.post(
+        "/api/auth/register",
+        json={"email": "admin@example.test", "password": "test-password", "role": "admin"},
+    )
+    assert registration.status_code == 422
+
+    actors = eval_actors(client)
+    order = create_order(client, actors["customers"][0], actors["restaurants"][0]).json()
+    admin = User(
+        id=str(uuid.uuid4()),
+        email="seeded-admin@example.test",
+        password_hash="seeded-out-of-band",
+        role="admin",
+    )
+    with SessionLocal() as db:
+        db.add(admin)
+        db.commit()
+
+    admin_headers = {"Authorization": f"Bearer {create_token(admin)}"}
+    assert client.get(f"/api/orders/{order['id']}", headers=admin_headers).status_code == 200
+    cancelled = client.post(
+        f"/api/orders/{order['id']}/status",
+        json={"status": "CANCELLED"},
+        headers=admin_headers,
+    )
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "CANCELLED"
+
+
+def test_riders_go_offline_at_sixty_seconds(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.main import rider_online
+
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr("app.main.now_utc", lambda: now)
+    rider = Rider(id=str(uuid.uuid4()), last_seen=now - timedelta(seconds=59.9))
+    assert rider_online(rider) is True
+
+    rider.last_seen = now - timedelta(seconds=60)
+    assert rider_online(rider) is False
 
 
 def test_order_idempotency_replays_conflicts_and_concurrency(client):
@@ -520,13 +563,22 @@ def test_sse_emits_changed_tracking_snapshot(client, monkeypatch):
     from app.config import settings
     from starlette.requests import Request
     from app.main import track_order
-    from app.models import User
+    from app.models import now_utc
 
     monkeypatch.setattr(settings, "tracking_poll_seconds", 0.02)
     actors = eval_actors(client)
     customer = actors["customers"][0]
     restaurant = actors["restaurants"][0]
+    rider = actors["riders"][0]
     order = create_order(client, customer, restaurant).json()
+
+    with SessionLocal() as db:
+        db_order = db.get(Order, order["id"])
+        db_order.status = "PICKED_UP"
+        db_order.rider_id = rider["id"]
+        db_rider = db.get(Rider, rider["id"])
+        db_rider.active_load = 1
+        db.commit()
 
     scope = {
         "type": "http",
@@ -553,22 +605,34 @@ def test_sse_emits_changed_tracking_snapshot(client, monkeypatch):
 
     request.is_disconnected = connected
 
-    async def read_two_events():
+    async def read_three_events():
         with SessionLocal() as db:
             db_user = db.get(User, customer["id"])
             response = await track_order(order["id"], request, db, db_user)
         iterator = response.body_iterator.__aiter__()
         first = await anext(iterator)
         with SessionLocal() as db:
+            db_rider = db.get(Rider, rider["id"])
+            db_rider.lat = 17.40
+            db_rider.last_seen = now_utc()
+            db.commit()
+        second = await anext(iterator)
+        with SessionLocal() as db:
             db_order = db.get(Order, order["id"])
             db_order.status = "CANCELLED"
             db.commit()
-        second = await anext(iterator)
-        return first, second
+        third = await anext(iterator)
+        return first, second, third
 
-    first, second = asyncio.run(read_two_events())
-    assert json.loads(first.removeprefix("data: ").strip())["status"] == "PLACED"
-    assert json.loads(second.removeprefix("data: ").strip())["status"] == "CANCELLED"
+    first, second, third = map(
+        lambda event: json.loads(event.removeprefix("data: ").strip()),
+        asyncio.run(read_three_events()),
+    )
+    assert first["status"] == "PICKED_UP"
+    assert first["rider"]["lat"] == pytest.approx(17.385)
+    assert second["rider"]["lat"] == pytest.approx(17.40)
+    assert second["eta_minutes"] > first["eta_minutes"]
+    assert third["status"] == "CANCELLED"
 
 
 def test_location_validation_offline_tracking_and_support(client):
@@ -623,7 +687,16 @@ def test_location_validation_offline_tracking_and_support(client):
     )
     assert support.status_code == 200
     assert support.json()["grounded"] is True
+    assert support.json()["delay_reason"] == "payment_pending"
     assert support.json()["tools_used"] == ["get_order"]
+    where = client.post(
+        "/api/support/ask",
+        json={"question": "Where is my order?", "order_id": order_id},
+        headers=auth(customer),
+    )
+    assert where.status_code == 200
+    assert where.json()["order"]["id"] == order_id
+    assert where.json()["grounded"] is True
 
 
 def test_tracking_sse_format_and_authorization(client):

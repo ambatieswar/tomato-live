@@ -5,6 +5,7 @@ import statistics
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import urlparse
 
 import httpx
 
@@ -25,7 +26,8 @@ def main():
     parser.add_argument("--timeout", type=float, default=10.0)
     args = parser.parse_args()
 
-    if args.base_url.rstrip("/") not in ("http://127.0.0.1:8000", "http://localhost:8000"):
+    base_url = urlparse(args.base_url)
+    if base_url.scheme != "http" or base_url.hostname not in ("127.0.0.1", "localhost", "::1"):
         raise SystemExit("Refusing non-local URL. Use 127.0.0.1 or localhost for load testing.")
 
     with httpx.Client(base_url=args.base_url, timeout=args.timeout) as client:
