@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import String, Integer, Float, Boolean, DateTime, ForeignKey, UniqueConstraint, Index, Text
+from sqlalchemy import String, Integer, Float, Boolean, DateTime, ForeignKey, UniqueConstraint, Index, Text, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .db import Base
 
@@ -29,6 +29,7 @@ class Rider(Base):
     lng: Mapped[float] = mapped_column(Float, default=78.4867)
     capacity: Mapped[int] = mapped_column(Integer, default=2)
     active_load: Mapped[int] = mapped_column(Integer, default=0)
+    reserved_load: Mapped[int] = mapped_column(Integer, default=0)
     available: Mapped[bool] = mapped_column(Boolean, default=True)
     last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, index=True)
 
@@ -54,7 +55,16 @@ class Offer(Base):
     status: Mapped[str] = mapped_column(String(20), default="PENDING", index=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
-    __table_args__ = (UniqueConstraint("order_id", "rider_id", name="uq_offer_order_rider"),)
+    __table_args__ = (
+        UniqueConstraint("order_id", "rider_id", name="uq_offer_order_rider"),
+        Index(
+            "uq_one_pending_offer_per_order",
+            "order_id",
+            unique=True,
+            postgresql_where=text("status = 'PENDING'"),
+            sqlite_where=text("status = 'PENDING'"),
+        ),
+    )
 
 class PaymentEvent(Base):
     __tablename__ = "payment_events"

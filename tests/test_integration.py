@@ -1,6 +1,10 @@
 import os
+import hashlib
+import hmac
+import json
 import threading
 import time
+import uuid
 
 import pytest
 
@@ -18,6 +22,69 @@ from app.db import engine
 def test_postgresql_connection_and_constraints():
     with engine.connect() as connection:
         assert connection.execute(text("select 1")).scalar() == 1
+
+
+def test_redis_geo_dispatches_nearest_rider():
+    with TestClient(__import__("app.main", fromlist=["app"]).app) as client:
+        actors = client.post(
+            "/api/eval/actors",
+            json={
+                "riders": 2,
+                "restaurants": 1,
+                "customers": 1,
+                "near": {"lat": 17.385, "lng": 78.4867},
+                "rider_capacity": 2,
+            },
+        ).json()
+        customer = actors["customers"][0]
+        restaurant = actors["restaurants"][0]
+        first_rider = actors["riders"][0]
+
+        created = client.post(
+            "/api/orders",
+            json={"restaurant_id": restaurant["id"], "total": 123.0},
+            headers={
+                "Authorization": f"Bearer {customer['token']}",
+                "Idempotency-Key": f"redis-nearest-{uuid.uuid4()}",
+            },
+        )
+        assert created.status_code == 201
+        order_id = created.json()["id"]
+
+        ts = str(int(time.time()))
+        event = {
+            "id": f"redis-nearest-payment-{uuid.uuid4()}",
+            "type": "payment.succeeded",
+            "data": {"order_id": order_id, "amount": 123.0},
+        }
+        raw = json.dumps(event, separators=(",", ":")).encode()
+        sig = hmac.new(
+            b"whsec_aiopen_r2_test",
+            ts.encode() + b"." + raw,
+            hashlib.sha256,
+        ).hexdigest()
+        assert client.post(
+            "/api/payments/webhook",
+            content=raw,
+            headers={"X-Signature": f"t={ts},v1={sig}", "Content-Type": "application/json"},
+        ).status_code == 200
+
+        restaurant_auth = {"Authorization": f"Bearer {restaurant['token']}"}
+        for status in ("ACCEPTED", "READY"):
+            assert client.post(
+                f"/api/orders/{order_id}/status",
+                json={"status": status},
+                headers=restaurant_auth,
+            ).status_code == 200
+
+        from app.db import SessionLocal
+        from app.main import dispatch_ready_order
+        from app.models import Offer
+
+        with SessionLocal() as db:
+            dispatch_ready_order(db, order_id)
+            offer = db.query(Offer).filter_by(order_id=order_id, status="PENDING").one()
+            assert offer.rider_id == first_rider["id"]
 
 
 def test_postgresql_concurrent_offer_acceptance():

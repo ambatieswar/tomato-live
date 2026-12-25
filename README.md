@@ -6,8 +6,8 @@ A FastAPI backend for the Tomato Live Round 2 brief. It prioritizes the tested A
 - **FastAPI + Pydantic**: request validation and OpenAPI.
 - **SQLAlchemy 2**: persistent orders, users, riders, offers, payment events and bounded location history.
 - **JWT**: customer / restaurant / rider / admin roles.
-- **Dispatch worker**: a separate async background task polls READY orders; HTTP handlers never dispatch inline. Offers expire and the next poll tries the next closest rider.
-- **Concurrency**: conditional `UPDATE orders ... WHERE rider_id IS NULL AND status='READY'` is the final compare-and-set guard; a database unique key protects idempotency and offer uniqueness. Use PostgreSQL in deployment. SQLite is intended for local smoke tests only; it does not provide production-grade concurrent row locking.
+- **Dispatch worker**: a separate Redis Streams consumer group processes READY order events; database polling recovers missed events and expired offers. HTTP handlers only persist state and enqueue.
+- **Concurrency**: conditional order claims, per-offer rider-capacity reservations, a partial unique index for one pending offer per order, and idempotency uniqueness prevent overbooking and double assignment. PostgreSQL is required for deployment-grade locking.
 - **SSE**: `GET /api/orders/{id}/track` sends changed tracking snapshots and an ETA estimate.
 - **Payment**: HMAC-SHA256 signature over `<timestamp>.<raw request body>`, 5-minute timestamp tolerance, constant-time comparison, amount check and event-ID deduplication.
 - **AI support**: deliberately grounded rule/tool-call style support over live order/rider records. It never fabricates an order status; delay classification is persisted for ops. No external LLM is needed for reliable evaluation.
@@ -27,7 +27,7 @@ uvicorn app.main:app --reload
 
 Copy `.env.example` as `.env` and keep `ENABLE_EVAL_ACTORS=false` outside local/evaluation use.
 
-Open `http://127.0.0.1:8000/docs`. For PostgreSQL, set `DATABASE_URL=postgresql+psycopg://user:password@host:5432/dbname`. `docker compose up --build` starts API and PostgreSQL.
+Open `http://127.0.0.1:8000/docs`. `docker compose up --build -d` starts API, PostgreSQL, Redis, and the separate dispatch worker. For external PostgreSQL, set `DATABASE_URL=postgresql+psycopg://user:password@host:5432/dbname`.
 
 ## Environment variables
 | Variable | Purpose | Default |
@@ -41,6 +41,7 @@ Open `http://127.0.0.1:8000/docs`. For PostgreSQL, set `DATABASE_URL=postgresql+
 | `OFFER_TIMEOUT_SECONDS` | Offer lifetime | `30` |
 | `RIDER_SILENCE_SECONDS` | Offline threshold | `60` |
 | `REDIS_URL` | Optional Redis location GEO and last-seen store | unset |
+| `TRACKING_POLL_SECONDS` | SSE change-detection interval | `2` |
 
 ## Database setup
 
@@ -51,7 +52,7 @@ $env:DATABASE_URL="sqlite:///./tomato.db"
 uvicorn app.main:app --reload
 ```
 
-PostgreSQL is the deployment database. There is no migration framework; startup calls `Base.metadata.create_all`, which creates missing tables but does not alter existing schemas. Production schema changes require an explicit migration process before deployment.
+PostgreSQL is the deployment database. Alembic migrations run before the API starts. Apply schema changes with `alembic upgrade head`; do not rely on `create_all` to evolve production tables.
 
 Docker:
 
@@ -61,9 +62,9 @@ docker compose up --build
 
 ## Dispatch and location scaling
 
-A status transition to `READY` enqueues the order for a separate in-process queue consumer. The polling worker remains as a restart/recovery fallback; HTTP handlers do not perform rider selection. Offer expiration is re-polled and the next eligible rider receives an offer.
+A status transition to `READY` appends the order ID to Redis Streams. A separate worker consumer group performs rider selection; unacknowledged messages can be reclaimed, and database polling recovers READY orders after restarts. Offer expiration releases its reserved capacity and redispatches to the next eligible rider.
 
-Set `REDIS_URL=redis://host:6379/0` to mirror rider coordinates and ping timestamps into Redis GEO plus Redis keys. The database remains the transactional source of truth for assignment and capacity. PostgreSQL is required for deployment-grade locking.
+Set `REDIS_URL=redis://host:6379/0` to store rider positions in Redis GEO. Dispatch uses GEO radius search to shortlist candidates, then checks freshness and PostgreSQL availability/capacity. PostgreSQL remains the transactional source of truth for assignment and capacity. Riders must send location pings regularly; positions older than 60 seconds are excluded.
 
 ## Main API contract
 - `POST /api/auth/register`, `POST /api/auth/login`
@@ -78,7 +79,11 @@ Set `REDIS_URL=redis://host:6379/0` to mirror rider coordinates and ping timesta
 - `POST /api/support/ask`
 - `POST /api/eval/actors` (only when enabled)
 
-All errors use FastAPI's `detail` object with a stable `code` and `message` for application errors. Request validation errors retain FastAPI's standard 422 format.
+Application and request-validation errors use `detail.code` and `detail.message`; field errors are included in `detail.errors`.
+
+## Evaluator test actors
+
+For an evaluation deployment only, set `ENABLE_EVAL_ACTORS=true`. Call `POST /api/eval/actors` with rider, restaurant, customer counts and `near` coordinates. Its response creates temporary test users and returns role-scoped bearer tokens; use those tokens as the evaluation login credentials. Keep the flag off outside the evaluation window.
 
 ## Payment webhook signing
 The signature is `X-Signature: t=<unix seconds>,v1=<hex>`, where `hex = HMAC_SHA256(secret, f"{t}." + raw_body)`. Sign the exact bytes sent; changing whitespace after signing invalidates the signature. Webhook `id` is the idempotency key and `data.amount` must exactly match the order total (2 decimal places).
@@ -92,13 +97,13 @@ The signature is `X-Signature: t=<unix seconds>,v1=<hex>`, where `hex = HMAC_SHA
 3. Set `PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test` exactly for this challenge.
 4. Keep the API live through the evaluation period and verify `/health` and `/docs` from an incognito browser.
 5. Never commit `.env`, credentials, real customer data, or webhook secrets beyond the required evaluator secret. Rotate secrets after evaluation.
-6. For multi-instance production, run the dispatch worker as a separately deployed worker process and add Redis GEO/Streams or a managed queue. The current single-process worker is suitable for the one-deployable challenge shape, but do not run multiple polling workers without a lease/claim protocol.
+6. Configure a persistent Redis service and run at least one independent worker process. Consumer groups reclaim pending messages; database uniqueness and conditional updates remain the correctness boundary.
 
 ## Known engineering trade-offs
-- Location ingestion stores latest coordinates on the rider row for fast reads and keeps only a bounded diagnostic ping history. For very high write rates, use Redis GEO for current positions and partition/TTL location history.
+- Location ingestion mirrors latest positions to Redis GEO for radius queries and keeps current coordinates plus bounded diagnostic history in PostgreSQL.
 - ETA is a transparent distance/speed estimate, not a traffic-aware navigation ETA.
 - The support endpoint uses deterministic tool-backed logic rather than an LLM to guarantee grounded answers under automated tests. It can later be wrapped by an LLM whose tools are restricted to the same database functions.
-- For full multi-process worker reliability, use a durable queue (Redis Streams/SQS) and atomic job leases. This project intentionally avoids claiming exactly-once queue delivery; database compare-and-set protects assignment correctness.
+- Redis Streams delivery is at-least-once; a worker failure can lead to redelivery. Database conditional claims, capacity reservations, and unique constraints make reprocessing safe.
 
 ## Before submission
 - Create a new **public** GitHub repository after the challenge unlock time, commit all source and tests, and verify no secrets are tracked.
@@ -118,7 +123,7 @@ python -m pytest -q
 python -m pytest --cov=app --cov-report=term-missing -q
 ```
 
-See `TEST_PLAN.md`, `TEST_REPORT.md`, and `scripts/README.md`. The suite currently reports 22 passing local tests. PostgreSQL, real payment-provider, and distributed-worker integration remain deployment prerequisites rather than verified behavior.
+See `TEST_PLAN.md`, `TEST_REPORT.md`, and `scripts/README.md`. The suite includes SQLite unit/API cases and isolated PostgreSQL/Redis integration cases.
 
 ## Dispatch simulator
 
@@ -126,11 +131,11 @@ The simulator creates 300 ready orders and moves 100 riders by default:
 
 ```powershell
 $env:ENABLE_EVAL_ACTORS="true"
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-python scripts/simulator.py --base-url http://127.0.0.1:8000 --riders 100 --orders 300 --duration 120
+docker compose up --build -d
+python scripts/simulator.py --base-url http://127.0.0.1:8000 --database-url "postgresql+psycopg://tomato:tomato@127.0.0.1:15432/tomato" --riders 100 --orders 300 --duration 120
 ```
 
-Run it only against local or explicitly authorized staging services.
+The script moves each rider every five seconds, creates paid READY orders concurrently, polls offers concurrently, completes accepted deliveries to release capacity, then queries persisted assignments, accepted-offer duplicates, and capacity. It refuses non-local base URLs; run against staging only after explicitly changing that guard and authorizing the service.
 
 ## Alembic migrations
 
@@ -140,4 +145,14 @@ alembic upgrade head
 alembic current
 ```
 
-The Docker API command applies migrations before startup. Docker Compose also separates the API and Redis Streams worker containers.
+The Docker API command applies migrations before startup. Docker Compose separates the API and Redis Streams worker containers.
+
+## Feature status
+
+- API, JWT role checks, order state machine, idempotency, signed payments, SSE, deterministic grounded support: implemented and covered by local tests.
+- PostgreSQL assignment/capacity concurrency, Redis GEO candidate search, Redis Streams worker, Alembic: integration-tested locally.
+- Public hosting and availability through Jan 31: not configured by this repository; deploy with your hosting provider and verify its public URL before submission.
+
+## AI usage
+
+GitHub Copilot was used to assist with implementation, test authoring, debugging, and documentation. The support endpoint itself is deterministic and database-grounded; it does not call a paid or live language model. The project owner must review and understand the submitted code.

@@ -6,14 +6,14 @@ from fastapi import FastAPI, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field, EmailStr, ConfigDict
-from sqlalchemy import select, update, and_, or_, desc
+from sqlalchemy import select, update, and_, or_, desc, case
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from .config import settings
 from .db import Base, engine, get_db, SessionLocal
 from .models import User, Restaurant, Rider, Order, Offer, PaymentEvent, LocationPing, SupportLog, now_utc
 from .security import hash_password, verify_password, create_token, current_user, require_roles
-from .location_store import write_location
+from .location_store import write_location, nearby_rider_ids
 from .dispatch_queue import set_loop, enqueue
 
 app = FastAPI(title="Tomato Live API", version="1.0.0", description="Race-safe food dispatch, tracking, payment verification, and grounded support.")
@@ -56,6 +56,20 @@ def rider_online(r: Rider):
     if seen.tzinfo is None: seen=seen.replace(tzinfo=timezone.utc)
     return (now_utc()-seen).total_seconds() <= settings.rider_silence_seconds
 
+def release_offer_reservations(db: Session, offers: list[Offer]):
+    counts={}
+    for offer in offers:
+        counts[offer.rider_id]=counts.get(offer.rider_id,0)+1
+        offer.status='EXPIRED' if normalize_utc(offer.expires_at)<=now_utc() else 'LOST'
+    for rider_id,count in counts.items():
+        db.execute(update(Rider).where(
+            Rider.id==rider_id,
+            Rider.reserved_load>=count,
+        ).values(
+            reserved_load=Rider.reserved_load-count,
+            available=Rider.active_load+Rider.reserved_load-count<Rider.capacity,
+        ))
+
 @app.exception_handler(RequestValidationError)
 async def validation_error_handler(request: Request, exc: RequestValidationError):
     errors=[{"loc":item["loc"],"msg":item["msg"],"type":item["type"]} for item in exc.errors()]
@@ -67,8 +81,7 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
 def dispatch_ready_order(db: Session, order_id: str | None = None):
     expired = db.scalars(select(Offer).where(Offer.status=='PENDING')).all()
     expired = [offer for offer in expired if normalize_utc(offer.expires_at)<=now_utc()]
-    for offer in expired:
-        offer.status='EXPIRED'
+    release_offer_reservations(db,expired)
     db.commit()
 
     query=select(Order).where(Order.status=='READY', Order.rider_id.is_(None)).order_by(Order.created_at).limit(100)
@@ -83,7 +96,16 @@ def dispatch_ready_order(db: Session, order_id: str | None = None):
         restaurant=db.get(Restaurant,order.restaurant_id)
         if not restaurant:
             continue
-        riders=db.scalars(select(Rider).where(Rider.available.is_(True),Rider.active_load<Rider.capacity)).all()
+        nearby_ids=nearby_rider_ids(restaurant.lng,restaurant.lat,settings.dispatch_radius_km)
+        rider_query=select(Rider).where(
+            Rider.available.is_(True),
+            Rider.active_load+Rider.reserved_load<Rider.capacity,
+        )
+        if nearby_ids is not None:
+            if not nearby_ids:
+                continue
+            rider_query=rider_query.where(Rider.id.in_(nearby_ids))
+        riders=db.scalars(rider_query).all()
         candidates=[
             rider for rider in riders
             if rider.id not in offered_ids
@@ -91,8 +113,17 @@ def dispatch_ready_order(db: Session, order_id: str | None = None):
             and distance_km(rider.lat,rider.lng,restaurant.lat,restaurant.lng)<=settings.dispatch_radius_km
         ]
         candidates.sort(key=lambda rider: distance_km(rider.lat,rider.lng,restaurant.lat,restaurant.lng))
-        if candidates:
-            rider=candidates[0]
+        for rider in candidates:
+            reserved=db.execute(update(Rider).where(
+                Rider.id==rider.id,
+                Rider.available.is_(True),
+                Rider.active_load+Rider.reserved_load<Rider.capacity,
+            ).values(
+                reserved_load=Rider.reserved_load+1,
+                available=(Rider.active_load+Rider.reserved_load+1<Rider.capacity),
+            ))
+            if reserved.rowcount!=1:
+                continue
             db.add(Offer(
                 id=str(uuid.uuid4()),
                 order_id=order.id,
@@ -100,13 +131,20 @@ def dispatch_ready_order(db: Session, order_id: str | None = None):
                 status='PENDING',
                 expires_at=now_utc()+timedelta(seconds=settings.offer_timeout_seconds),
             ))
-            db.commit()
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+            break
 
 @app.on_event('startup')
 async def startup_worker():
     set_loop(asyncio.get_running_loop())
-    app.state.dispatch_task = asyncio.create_task(dispatch_loop())
-    app.state.queue_task = asyncio.create_task(queue_dispatch_loop())
+    app.state.dispatch_task = None
+    app.state.queue_task = None
+    if not settings.redis_url:
+        app.state.dispatch_task = asyncio.create_task(dispatch_loop())
+        app.state.queue_task = asyncio.create_task(queue_dispatch_loop())
 @app.on_event('shutdown')
 async def stop_worker():
     for name in ('dispatch_task','queue_task'):
@@ -123,7 +161,8 @@ async def queue_dispatch_loop():
         except asyncio.CancelledError:
             raise
         except Exception:
-            pass
+            import logging
+            logging.getLogger(__name__).exception("Local queue dispatch failed")
         finally:
             queue.task_done()
 
@@ -135,7 +174,8 @@ async def dispatch_loop():
         except asyncio.CancelledError: raise
         except Exception:
             # A transient worker error must not crash the API process; next poll retries.
-            pass
+            import logging
+            logging.getLogger(__name__).exception("Dispatch recovery poll failed")
         await asyncio.sleep(1)
 
 @app.get('/health')
@@ -146,8 +186,13 @@ def register(body:RegisterIn, db:Session=Depends(get_db)):
     if db.scalar(select(User).where(User.email==body.email)): fail(409,'email_exists','Email already registered')
     u=User(id=str(uuid.uuid4()),email=str(body.email),password_hash=hash_password(body.password),role=body.role); db.add(u); db.commit(); db.refresh(u)
     if body.role=='restaurant': db.add(Restaurant(id=str(uuid.uuid4()),name='My Restaurant',user_id=u.id))
-    if body.role=='rider': db.add(Rider(id=str(uuid.uuid4()),user_id=u.id))
+    if body.role=='rider':
+        rider=Rider(id=str(uuid.uuid4()),user_id=u.id)
+        db.add(rider)
     db.commit()
+    if body.role=='rider':
+        db.refresh(rider)
+        write_location(rider.id,rider.lat,rider.lng)
     return {'access_token':create_token(u),'token_type':'bearer','user':{'id':u.id,'email':u.email,'role':u.role}}
 
 @app.post('/api/auth/login')
@@ -201,8 +246,11 @@ def update_order_status(order_id:str, body:StatusIn, db:Session=Depends(get_db),
     if target=='CANCELLED' and order.status in ('PICKED_UP','DELIVERED'): fail(409,'cannot_cancel','Order can no longer be cancelled')
     order.status=target; order.updated_at=now_utc()
     if target in ('CANCELLED','DELIVERED') and order.rider_id:
-        rider=db.get(Rider,order.rider_id); rider.active_load=max(0,rider.active_load-1); rider.available=rider.active_load<rider.capacity
+        rider=db.get(Rider,order.rider_id); rider.active_load=max(0,rider.active_load-1); rider.available=rider.active_load+rider.reserved_load<rider.capacity
         if target=='CANCELLED': order.rider_id=None
+    if target=='CANCELLED':
+        pending=db.scalars(select(Offer).where(Offer.order_id==order.id,Offer.status=='PENDING')).all()
+        release_offer_reservations(db,pending)
     db.commit(); db.refresh(order)
     if target=='READY':
         enqueue(order.id)
@@ -244,20 +292,28 @@ def accept_offer(rider_id:str,offer_id:str,db:Session=Depends(get_db),user:User=
     offer=db.scalar(select(Offer).where(Offer.id==offer_id,Offer.rider_id==rider_id).with_for_update())
     if not offer: fail(404,'offer_not_found','Offer not found')
     if offer.status!='PENDING' or normalize_utc(offer.expires_at)<=now_utc():
-        if offer.status=='PENDING': offer.status='EXPIRED'; db.commit()
+        if offer.status=='PENDING':
+            release_offer_reservations(db,[offer])
+            db.commit()
         fail(409,'offer_expired','Offer is no longer active')
     order=db.scalar(select(Order).where(Order.id==offer.order_id).with_for_update())
     if not order or order.status!='READY' or order.rider_id is not None:
-        offer.status='LOST'; db.commit(); fail(409,'order_already_assigned','Order has already been assigned')
-    if rider.active_load>=rider.capacity or not rider.available or not rider_online(rider): fail(409,'rider_unavailable','Rider is offline or at capacity')
+        release_offer_reservations(db,[offer])
+        db.commit()
+        fail(409,'order_already_assigned','Order has already been assigned')
+    if rider.active_load+rider.reserved_load>rider.capacity or not rider_online(rider): fail(409,'rider_unavailable','Rider is offline or at capacity')
     # Atomically claim order, then mark every competing offer lost.
     rider_claim=db.execute(update(Rider).where(
         Rider.id==rider.id,
-        Rider.active_load<Rider.capacity,
-        Rider.available.is_(True),
+        Rider.active_load+Rider.reserved_load<=Rider.capacity,
     ).values(
         active_load=Rider.active_load+1,
-        available=(Rider.active_load+1<Rider.capacity),
+        reserved_load=case((Rider.reserved_load>0,Rider.reserved_load-1),else_=Rider.reserved_load),
+        available=(
+            Rider.active_load+1
+            +case((Rider.reserved_load>0,Rider.reserved_load-1),else_=Rider.reserved_load)
+            <Rider.capacity
+        ),
     ))
     if rider_claim.rowcount!=1:
         db.rollback()
@@ -265,7 +321,10 @@ def accept_offer(rider_id:str,offer_id:str,db:Session=Depends(get_db),user:User=
     result=db.execute(update(Order).where(Order.id==order.id,Order.rider_id.is_(None),Order.status=='READY').values(rider_id=rider.id))
     if result.rowcount!=1: db.rollback(); fail(409,'order_already_assigned','Another rider won the assignment race')
     offer.status='ACCEPTED'
-    db.execute(update(Offer).where(Offer.order_id==order.id,Offer.id!=offer.id,Offer.status=='PENDING').values(status='LOST'))
+    competing_riders=db.scalars(select(Offer).where(
+        Offer.order_id==order.id,Offer.id!=offer.id,Offer.status=='PENDING'
+    )).all()
+    release_offer_reservations(db,competing_riders)
     db.commit(); db.refresh(order)
     return {'accepted':True,'order':order_json(order)}
 
@@ -302,7 +361,7 @@ async def track_order(order_id:str,request:Request,db:Session=Depends(get_db),us
                 encoded=json.dumps(payload,separators=(',',':'))
                 if encoded!=last: yield f'data: {encoded}\n\n'; last=encoded
                 if order.status in ('DELIVERED','CANCELLED'): break
-            await asyncio.sleep(2)
+            await asyncio.sleep(settings.tracking_poll_seconds)
     return StreamingResponse(events(),media_type='text/event-stream',headers={'Cache-Control':'no-cache','X-Accel-Buffering':'no'})
 
 @app.post('/api/payments/webhook')
@@ -389,4 +448,6 @@ def eval_actors(body:EvalIn,db:Session=Depends(get_db)):
     for i in range(body.customers):
         u=user_for(db,'customer'); db.add(u); customers.append({'id':u.id,'token':create_token(u)})
     db.commit()
+    for rider in db.scalars(select(Rider).where(Rider.id.in_([item['id'] for item in riders]))).all():
+        write_location(rider.id,rider.lat,rider.lng)
     return {'riders':riders,'restaurants':restaurants,'customers':customers}

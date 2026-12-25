@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     rider_silence_seconds: int = 60
     location_history_limit: int = 100
     redis_url: str | None = None
+    tracking_poll_seconds: float = 2.0
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 settings = Settings()

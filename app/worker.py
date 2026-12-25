@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import time
 
 import redis
@@ -11,6 +12,7 @@ from .main import dispatch_ready_order
 
 STREAM = "tomato:dispatch"
 GROUP = "tomato-dispatch-workers"
+logger = logging.getLogger(__name__)
 
 
 def ensure_group(client):
@@ -30,12 +32,11 @@ async def run():
 
     while True:
         try:
-            entries = client.xreadgroup(
-                GROUP,
-                consumer,
-                {STREAM: ">"},
-                count=100,
-                block=1000,
+            _, reclaimed, _ = client.xautoclaim(
+                STREAM, GROUP, consumer, min_idle_time=5000, start_id="0-0", count=100
+            )
+            entries = [(STREAM, reclaimed)] if reclaimed else client.xreadgroup(
+                GROUP, consumer, {STREAM: ">"}, count=100, block=1000
             )
             if not entries:
                 with SessionLocal() as db:
@@ -52,6 +53,7 @@ async def run():
         except asyncio.CancelledError:
             raise
         except Exception:
+            logger.exception("Redis dispatch consumer failed; pending messages will be reclaimed")
             await asyncio.sleep(1)
 
 

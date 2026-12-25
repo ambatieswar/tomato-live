@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import time
+import logging
 
 from .config import settings
 
 _redis = None
+logger = logging.getLogger(__name__)
 
 
 def redis_client():
@@ -18,6 +20,7 @@ def redis_client():
             _redis = redis.Redis.from_url(settings.redis_url, decode_responses=True)
             _redis.ping()
         except Exception:
+            logger.exception("Unable to connect to configured Redis location store")
             _redis = None
     return _redis
 
@@ -42,6 +45,7 @@ def write_location(rider_id: str, lat: float, lng: float):
         pipe.execute()
         return True
     except Exception:
+        logger.exception("Unable to write rider location to Redis")
         return False
 
 
@@ -59,4 +63,38 @@ def get_location(rider_id: str):
             "seen": float(values["seen"]),
         }
     except Exception:
+        logger.exception("Unable to read rider location from Redis")
+        return None
+
+
+def nearby_rider_ids(longitude: float, latitude: float, radius_km: float):
+    client = redis_client()
+    if client is None:
+        return None
+    try:
+        members = client.geosearch(
+            "tomato:riders:geo",
+            longitude=longitude,
+            latitude=latitude,
+            radius=radius_km,
+            unit="km",
+            sort="ASC",
+        )
+        now = time.time()
+        pipe = client.pipeline()
+        for member in members:
+            pipe.hget("tomato:riders:last_seen", member)
+        timestamps = pipe.execute()
+        fresh = []
+        stale = []
+        for rider_id, seen in zip(members, timestamps):
+            if seen is not None and now - float(seen) <= settings.rider_silence_seconds:
+                fresh.append(rider_id)
+            else:
+                stale.append(rider_id)
+        if stale:
+            client.zrem("tomato:riders:geo", *stale)
+        return fresh
+    except Exception:
+        logger.exception("Unable to query rider candidates from Redis GEO")
         return None

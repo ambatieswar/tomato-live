@@ -480,6 +480,97 @@ def test_expired_offer_is_rejected(client):
     assert response.status_code == 409
 
 
+def test_ready_orders_reserve_rider_capacity(client):
+    actors = eval_actors(client, riders=1, restaurants=1, customers=1, capacity=1)
+    rider = actors["riders"][0]
+    customer = actors["customers"][0]
+    restaurant = actors["restaurants"][0]
+
+    for key in ("capacity-order-1", "capacity-order-2"):
+        order = create_order(client, customer, restaurant, key).json()
+        assert signed_webhook(
+            client,
+            {
+                "id": f"payment-{key}",
+                "type": "payment.succeeded",
+                "data": {"order_id": order["id"], "amount": 199.50},
+            },
+        ).status_code == 200
+        for status in ("ACCEPTED", "READY"):
+            response = client.post(
+                f"/api/orders/{order['id']}/status",
+                json={"status": status},
+                headers=auth(restaurant),
+            )
+            assert response.status_code == 200
+
+    from app.main import dispatch_ready_order
+    with SessionLocal() as db:
+        dispatch_ready_order(db)
+        db_rider = db.get(Rider, rider["id"])
+        assert db_rider.reserved_load == 1
+        assert db_rider.active_load + db_rider.reserved_load <= db_rider.capacity
+        pending = db.query(Offer).filter_by(rider_id=rider["id"], status="PENDING").count()
+        assert pending == 1
+
+
+def test_sse_emits_changed_tracking_snapshot(client, monkeypatch):
+    import asyncio
+    import json
+    from app.config import settings
+    from starlette.requests import Request
+    from app.main import track_order
+    from app.models import User
+
+    monkeypatch.setattr(settings, "tracking_poll_seconds", 0.02)
+    actors = eval_actors(client)
+    customer = actors["customers"][0]
+    restaurant = actors["restaurants"][0]
+    order = create_order(client, customer, restaurant).json()
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": f"/api/orders/{order['id']}/track",
+        "raw_path": f"/api/orders/{order['id']}/track".encode(),
+        "query_string": b"",
+        "headers": [],
+        "client": ("127.0.0.1", 12345),
+        "server": ("testserver", 80),
+        "root_path": "",
+    }
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    request = Request(scope, receive)
+
+    async def connected():
+        return False
+
+    request.is_disconnected = connected
+
+    async def read_two_events():
+        with SessionLocal() as db:
+            db_user = db.get(User, customer["id"])
+            response = await track_order(order["id"], request, db, db_user)
+        iterator = response.body_iterator.__aiter__()
+        first = await anext(iterator)
+        with SessionLocal() as db:
+            db_order = db.get(Order, order["id"])
+            db_order.status = "CANCELLED"
+            db.commit()
+        second = await anext(iterator)
+        return first, second
+
+    first, second = asyncio.run(read_two_events())
+    assert json.loads(first.removeprefix("data: ").strip())["status"] == "PLACED"
+    assert json.loads(second.removeprefix("data: ").strip())["status"] == "CANCELLED"
+
+
 def test_location_validation_offline_tracking_and_support(client):
     actors = eval_actors(client)
     customer = actors["customers"][0]

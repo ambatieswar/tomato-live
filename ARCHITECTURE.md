@@ -4,8 +4,10 @@
 flowchart LR
   C[Customer / Restaurant / Rider] --> API[FastAPI REST API + JWT]
   API --> DB[(PostgreSQL: orders, offers, users, payments)]
-  API --> LOC[Latest rider coordinates + bounded ping history]
-  WORK[Independent dispatch polling worker] --> DB
+  API --> LOC[Redis GEO + bounded PostgreSQL ping history]
+  API --> STREAM[Redis Streams dispatch queue]
+  STREAM --> WORK[Independent consumer-group worker]
+  WORK --> DB
   WORK --> OFFER[Offer lifecycle: pending / accepted / expired / lost]
   OFFER --> RIDER[Rider accepts offer]
   RIDER --> DB
@@ -26,7 +28,7 @@ The API does not trust an in-memory check. It makes the order claim a conditiona
 The accept handler checks both the offer state and `expires_at`. If expired, it marks the offer EXPIRED and returns HTTP 409. The dispatch worker sees the expired offer and chooses the next closest eligible rider. Even if two requests race, the conditional order claim still prevents two assignments.
 
 ### 3. How do location writes scale?
-The hot path updates only the rider's latest coordinates and `last_seen`, while history is bounded. This avoids scanning a growing ping table for every nearest-rider lookup. For larger throughput, move current positions to Redis GEO and append pings to a TTL/partitioned store; use GEO radius queries to shortlist candidates and retain the database assignment compare-and-set.
+The hot path writes latest coordinates to Redis GEO and freshness to Redis keys, while current coordinates and bounded diagnostic pings remain in PostgreSQL. Dispatch uses GEO radius queries to shortlist nearby riders, filters stale locations, then checks capacity in PostgreSQL. Redis and PostgreSQL were tested locally; deployment-scale throughput still requires a hosted benchmark.
 
 ### 4. Why is dispatch outside the HTTP request?
 A status update only persists READY. The worker independently discovers READY/unassigned orders and creates expiring offers. Restaurant status requests therefore return quickly and can recover after a worker restart by polling durable database state.
@@ -35,7 +37,7 @@ A status update only persists READY. The worker independently discovers READY/un
 The requirement says status must never be invented. This endpoint reads the order and rider records directly and labels the answer as grounded. An LLM can later phrase the result, but should receive only tool results and must not be allowed to make up status or location.
 
 ## Important limitation to disclose honestly
-This challenge implementation uses a single-process polling worker and database-backed coordinate lookup. For multi-replica production, deploy the worker separately with a durable queue/lease protocol and Redis GEO. Never claim the current in-process worker is a distributed queue. Assignment correctness is guarded by the database claim, but production scale and fault tolerance still require load tests and deployment validation.
+This challenge implementation has a Redis Streams worker consumer group and a database polling recovery loop. Redis delivery is at-least-once, not exactly-once; database uniqueness and compare-and-set operations protect assignment correctness. Production scale and fault tolerance still require hosted deployment validation.
 
 ## Implemented concurrency controls
 - Order creation uses a `(customer_id, idempotency_key)` unique constraint and verifies reused keys against the original restaurant and total.
@@ -45,13 +47,14 @@ This challenge implementation uses a single-process polling worker and database-
 - SQLite is sufficient for isolated tests but has weaker concurrency semantics than PostgreSQL.
 
 ## Verification status
-The repository has 22 local pytest cases covering authentication, lifecycle, idempotency, signed webhooks, manual offers, locations, tracking, evaluation actors, and grounded support. PostgreSQL integration, real payment-provider behavior, and distributed-worker lease behavior are not executed locally.
+The repository has 28 tests covering authentication, lifecycle, idempotency, signed webhooks, dispatch, locations, tracking, evaluation actors, and grounded support. PostgreSQL integration, Redis GEO, and worker-container execution are tested locally. Real payment-provider behavior and hosted deployment are not tested.
 
 ## Queue and location flow
-- `READY` status commits the order first, then places `order_id` on the asyncio dispatch queue.
-- A queue consumer and a recovery polling loop both call the same dispatch transaction.
+- `READY` status commits the order first, then appends `order_id` to the Redis Streams dispatch queue.
+- A separate consumer-group worker and recovery polling loop call the same dispatch transaction.
 - Restart recovery discovers `READY` orders that still have no active assignment.
 - Expired offers are marked expired; the next nearest rider not previously offered receives a 30-second offer.
-- Location pings update PostgreSQL/SQLite coordinates and ping history. When `REDIS_URL` is set, coordinates and freshness are mirrored in Redis GEO and Redis keys.
+- Location pings update PostgreSQL coordinates/history and Redis GEO/freshness keys. Dispatch uses the Redis GEO radius result to shortlist candidates.
 - Assignment remains protected by offer/rider locks and conditional order/rider updates in the database.
- - Alembic owns PostgreSQL schema migrations; startup may apply the current migration head.
+- A reservation is created when an offer is issued and released on expiry/loss; available capacity accounts for both active deliveries and pending offers.
+- Alembic owns PostgreSQL schema migrations and the API container applies the current head before serving traffic.

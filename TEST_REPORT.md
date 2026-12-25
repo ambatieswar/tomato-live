@@ -1,66 +1,39 @@
 # Tomato Live Test Report
 
-## Executed baseline
+## Latest local verification
 
-Command: `python -m pytest -q`
+The PostgreSQL/Redis checks used the dedicated `tomato_test` database and Redis DB 1. The PostgreSQL cleanup fixture was enabled explicitly with `TOMATO_TEST_ALLOW_TRUNCATE=true`; the application database and Redis DB 0 were not used.
 
-Initial result: **2 passed**. The original suite passed health/docs/OpenAPI, order idempotency, and payment duplicate smoke behavior.
-
-## Expanded regression result
-
-Command:
+Migration command:
 
 ```powershell
-$env:DATABASE_URL="sqlite:///./test_tomato.db"
-$env:JWT_SECRET="test-secret-long-enough-for-regression"
-$env:PAYMENT_WEBHOOK_SECRET="whsec_aiopen_r2_test"
-$env:ENABLE_EVAL_ACTORS="true"
-python -m pytest -q
+docker compose exec -T -e DATABASE_URL=postgresql+psycopg://tomato:tomato@db:5432/tomato_test api alembic upgrade head
 ```
 
-Result: **22 passed**.
+Test environment:
 
-Coverage: **76% overall** with `app/main.py` at 72%, `app/security.py` at 94%, and `app/config.py`, `app/db.py`, and `app/models.py` at 100%. Redis and queue modules are included in the 76% total; Redis live infrastructure was not available.
+```powershell
+$env:DATABASE_URL="postgresql+psycopg://tomato:tomato@127.0.0.1:15432/tomato_test"
+$env:REDIS_URL="redis://127.0.0.1:6379/1"
+$env:JWT_SECRET="test-secret-long-enough-for-regression-only"
+$env:PAYMENT_WEBHOOK_SECRET="whsec_aiopen_r2_test"
+$env:ENABLE_EVAL_ACTORS="true"
+$env:TOMATO_TEST_ALLOW_TRUNCATE="true"
+```
 
-## Failures found and fixed
+- `python -m pytest -q`: **28 passed**, including PostgreSQL and Redis integration coverage; 4 FastAPI lifecycle deprecation warnings.
+- `python -m pytest --cov=app --cov-report=term-missing -q`: **28 passed**, **77% total coverage** (`app/main.py` 80%, `app/security.py` 94%; configuration, database, and models 100%). The worker module was not exercised by pytest.
+- Local dispatch simulation on an isolated API/worker using `tomato_test` and Redis DB 1: 8 riders, 12 requested/created orders, 12 persisted assignments, 0 duplicate accepted orders, 0 capacity violations, peak active-plus-reserved load 2, 0 provisioning errors, 1 location-ping error, completed in 24.56 seconds within the 60-second limit.
+- The isolated API returned HTTP 200 for `/health` and `/docs`.
 
-1. The same idempotency key reused with a different restaurant or total returned the existing order instead of a `409` conflict.
-2. SQLite-loaded offer timestamps were naive while application timestamps were timezone-aware, causing an acceptance `TypeError`.
-3. Pickup/delivery status could be changed without an assigned rider.
-4. Rider capacity increments lacked a database-side conditional update; a compare-and-set rider update was added.
-5. Tracking was limited to customer access even though assigned rider and owning restaurant are legitimate tracking viewers.
-6. Webhook duplicate event handling allowed an event ID to be replayed for a different order and payment amount handling could raise an unhandled exception.
+## Regression coverage
 
-## Remaining limitations
+The tests cover authentication and role access, order lifecycle and idempotency, signed payment events, tracking, evaluation actors, Redis GEO candidate selection, PostgreSQL concurrent offer acceptance, and persisted rider capacity.
 
-- Coverage plugin was not installed initially; `pytest-cov` was added to `requirements.txt`, so rerun after dependency installation.
-- PostgreSQL-specific row locking and dispatch races are not claimed correct until integration-tested against PostgreSQL.
-- The dispatch worker has an in-process queue consumer plus polling fallback, not a distributed durable queue.
-- No real external worker, live Redis, payment provider, or traffic-aware ETA was tested.
-- The load runner is local-only and has not established 50,000 orders/day staging capacity.
+The implementation changes address idempotency conflicts, SQLite timestamp normalization, invalid lifecycle transitions, conditional assignment/capacity updates, tracking access, webhook replay validation, and pending-offer capacity reservations.
 
-## Observed local load run
+## Limitations
 
-Using SQLite on the local machine:
-
-- 10 concurrent clients, 50 order-creation requests: 1.94 requests/second; 0.00% error; p50 5106.6 ms, p95 5284.7 ms, p99 5354.7 ms.
-- The 50-client phase timed out at the configured 10-second HTTP timeout, so no 50/100-client throughput result is valid.
-
-This is a 50,000 orders/day local SQLite workload diagnostic, not evidence of production capacity. It confirms SQLite is unsuitable for this concurrent-write profile and PostgreSQL plus deployment-scale resources are required for staging.
-
-## PostgreSQL, Redis, and container simulation
-
-- Alembic initial migration applied successfully to PostgreSQL on the local challenge stack.
-- Full suite against PostgreSQL: 25 passed.
-- PostgreSQL/Redis integration subset: 3 passed, including eight-way concurrent offer acceptance.
-- Redis GEO location writes and retrieval passed.
-- Containerized API, PostgreSQL, Redis, and distributed worker services started and `/health` returned `{"status":"ok","service":"tomato-live"}`.
-- Clean 300-order/100-rider run: 69 assignments, `double_assignments: 0`, elapsed 173.339 seconds.
-- The 69 successful assignments are a serial-simulator/offer-expiration throughput result. Persisted state showed no duplicate order assignment; PostgreSQL integration proves the single-winner compare-and-set behavior.
-
-## Publication
-
-- Public repository: https://github.com/ambatieswar/tomato-live
-- Public repository status: verified `isPrivate=false`
-- No hosting provider credentials or deployment CLI were available in this environment, so no external public live URL was created.
-- Local container deployment remains available with `docker compose up -d --build db redis api worker`.
+- This was a local integration run, not a hosted or production-scale benchmark.
+- No live payment-provider or LLM integration was exercised; support remains deterministic and database-grounded.
+- No Vercel deployment was created: the Vercel CLI is not installed and no Vercel token/account connection or authorized hosted PostgreSQL, Redis, and persistent worker services are configured. The Vercel connector has been offered for in-app connection. No public live URL is available to verify.
