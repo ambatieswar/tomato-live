@@ -1,0 +1,35 @@
+services:
+  api:
+    build: .
+    command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+    ports: ["8000:8000"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://tomato:tomato@db:5432/tomato
+      JWT_SECRET: ${JWT_SECRET:-change-this-in-production}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-whsec_aiopen_r2_test}
+      ENABLE_EVAL_ACTORS: "true"
+      REDIS_URL: redis://redis:6379/0
+    depends_on: [db, redis]
+  worker:
+    build: .
+    command: ["python", "-m", "app.worker"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://tomato:tomato@db:5432/tomato
+      JWT_SECRET: ${JWT_SECRET:-change-this-in-production}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-whsec_aiopen_r2_test}
+      REDIS_URL: redis://redis:6379/0
+      ENABLE_EVAL_ACTORS: "false"
+    depends_on: [db, redis]
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: tomato
+      POSTGRES_PASSWORD: tomato
+      POSTGRES_DB: tomato
+    ports: ["15432:5432"]
+    volumes: ["tomato_pg:/var/lib/postgresql/data"]
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+volumes:
+  tomato_pg:

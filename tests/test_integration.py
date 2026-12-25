@@ -1,0 +1,124 @@
+import os
+import threading
+import time
+
+import pytest
+
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("DATABASE_URL", "").startswith("postgresql"),
+    reason="PostgreSQL integration requires DATABASE_URL",
+)
+
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+
+from app.db import engine
+
+
+def test_postgresql_connection_and_constraints():
+    with engine.connect() as connection:
+        assert connection.execute(text("select 1")).scalar() == 1
+
+
+def test_postgresql_concurrent_offer_acceptance():
+    with TestClient(__import__("app.main", fromlist=["app"]).app) as client:
+        actors = client.post(
+            "/api/eval/actors",
+            json={
+                "riders": 2,
+                "restaurants": 1,
+                "customers": 1,
+                "near": {"lat": 17.385, "lng": 78.4867},
+                "rider_capacity": 1,
+            },
+        )
+        assert actors.status_code == 200
+        data = actors.json()
+
+        from app.db import SessionLocal
+        from app.models import Offer, Order, Rider
+        import uuid
+        from datetime import datetime, timedelta, timezone
+
+        customer = data["customers"][0]
+        restaurant = data["restaurants"][0]
+        rider = data["riders"][0]
+        auth = {"Authorization": f"Bearer {customer['token']}"}
+
+        order = client.post(
+            "/api/orders",
+            json={"restaurant_id": restaurant["id"], "total": 125.0},
+            headers={**auth, "Idempotency-Key": f"pg-race-{uuid.uuid4()}"},
+        )
+        assert order.status_code == 201
+        order_id = order.json()["id"]
+
+        ts = str(int(time.time()))
+        import hashlib, hmac, json
+        event = {
+            "id": f"pg-payment-{uuid.uuid4()}",
+            "type": "payment.succeeded",
+            "data": {"order_id": order_id, "amount": 125.0},
+        }
+        raw = json.dumps(event, separators=(",", ":")).encode()
+        sig = hmac.new(
+            b"whsec_aiopen_r2_test",
+            ts.encode() + b"." + raw,
+            hashlib.sha256,
+        ).hexdigest()
+        payment = client.post(
+            "/api/payments/webhook",
+            content=raw,
+            headers={"X-Signature": f"t={ts},v1={sig}", "Content-Type": "application/json"},
+        )
+        assert payment.status_code == 200
+
+        restaurant_auth = {"Authorization": f"Bearer {restaurant['token']}"}
+        assert client.post(
+            f"/api/orders/{order_id}/status",
+            json={"status": "ACCEPTED"},
+            headers=restaurant_auth,
+        ).status_code == 200
+        assert client.post(
+            f"/api/orders/{order_id}/status",
+            json={"status": "READY"},
+            headers=restaurant_auth,
+        ).status_code == 200
+
+        offer_id = str(uuid.uuid4())
+        with SessionLocal() as db:
+            db.add(Offer(
+                id=offer_id,
+                order_id=order_id,
+                rider_id=rider["id"],
+                status="PENDING",
+                expires_at=datetime.now(timezone.utc) + timedelta(seconds=30),
+            ))
+            db.commit()
+
+        rider_auth = {"Authorization": f"Bearer {rider['token']}"}
+        results = []
+
+        def accept():
+            with TestClient(__import__("app.main", fromlist=["app"]).app) as threaded:
+                response = threaded.post(
+                    f"/api/riders/{rider['id']}/offers/{offer_id}/accept",
+                    headers=rider_auth,
+                )
+                results.append(response.status_code)
+
+        threads = [threading.Thread(target=accept) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert results.count(200) == 1
+        assert all(status in (200, 409) for status in results)
+
+        with SessionLocal() as db:
+            persisted = db.get(Order, order_id)
+            persisted_rider = db.get(Rider, rider["id"])
+            assert persisted.rider_id == rider["id"]
+            assert persisted_rider.active_load == 1
+            assert persisted_rider.active_load <= persisted_rider.capacity

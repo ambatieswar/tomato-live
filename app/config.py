@@ -1,0 +1,16 @@
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+class Settings(BaseSettings):
+    database_url: str = "sqlite:///./tomato.db"
+    jwt_secret: str = "dev-only-change-me"
+    jwt_expire_minutes: int = 1440
+    payment_webhook_secret: str = "whsec_aiopen_r2_test"
+    enable_eval_actors: bool = False
+    dispatch_radius_km: float = 5.0
+    offer_timeout_seconds: int = 30
+    rider_silence_seconds: int = 60
+    location_history_limit: int = 100
+    redis_url: str | None = None
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+settings = Settings()
