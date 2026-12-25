@@ -13,6 +13,15 @@
   };
   const byId = (id) => document.getElementById(id);
   const sleep = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
+  const statusLabels = {
+    PLACED: "Order placed",
+    ACCEPTED: "Restaurant accepted",
+    READY: "Food is ready",
+    PICKED_UP: "On the way",
+    DELIVERED: "Delivered",
+    CANCELLED: "Cancelled",
+  };
+  const statusLabel = (status) => statusLabels[status] || status;
 
   function toast(message, isError = false) {
     const element = byId("toast");
@@ -25,7 +34,29 @@
 
   function errorMessage(error) {
     const detail = error && error.payload && error.payload.detail;
+    if (detail && detail.code === "not_found" && detail.message === "Endpoint is disabled") {
+      return "The demo is turned off. Enable evaluator actors in the API settings and restart the API.";
+    }
     return (detail && detail.message) || (error && error.message) || "The request could not be completed.";
+  }
+
+  function simpleSupportAnswer(result) {
+    if (!result.order) return result.answer;
+    const messages = {
+      payment_pending: "Payment is still waiting to be confirmed.",
+      awaiting_restaurant_acceptance: "The restaurant has not accepted the order yet.",
+      restaurant_preparation: "The restaurant is preparing your food.",
+      rider_assignment: "The food is ready, and we are looking for a rider.",
+      rider_location_stale: "The rider's location has not updated recently.",
+      in_transit: "Your rider picked up the food and is on the way.",
+      no_detected_delay: "No delay is showing right now.",
+    };
+    const status = statusLabel(result.order.status).toLowerCase();
+    const detail = messages[result.delay_reason];
+    if (detail) return `Your order is ${status}. ${detail}`;
+    return result.order.rider_id
+      ? `Your order is ${status}. A rider has your delivery.`
+      : `Your order is ${status}. A rider has not been assigned yet.`;
   }
 
   async function api(path, options = {}) {
@@ -75,8 +106,8 @@
   function setBusy(busy) {
     state.busy = busy;
     byId("runDemo").disabled = busy;
-    byId("runDemoText").textContent = busy ? "Demo in progress…" : "Run live demo";
-    if (busy) byId("journeyFootnote").textContent = "Following the live order and rider events.";
+    byId("runDemoText").textContent = busy ? "Demo in progress…" : "Start the demo";
+    if (busy) byId("journeyFootnote").textContent = "Starting your sample order…";
   }
 
   function resetJourney() {
@@ -90,22 +121,18 @@
       step.classList.remove("complete", "current");
       step.querySelector("time").textContent = "—";
     });
-    byId("orderStatus").textContent = "WAITING";
+    byId("orderStatus").textContent = "Not started";
     byId("orderStatus").className = "order-status status-muted";
     byId("orderReference").textContent = "No order selected";
-    byId("metricOrder").textContent = "—";
-    byId("metricOrderCaption").textContent = "Run the demo to create an order";
+    byId("metricOrderCaption").textContent = "Press “Start the demo” to begin.";
     byId("metricRiders").textContent = "0";
-    byId("metricRiderCaption").textContent = "No demo actors yet";
+    byId("metricRiderCaption").textContent = "Riders appear when the demo starts.";
     byId("metricEta").textContent = "—";
     byId("metricEtaUnit").textContent = "";
-    byId("metricEtaCaption").textContent = "Updates from the tracking stream";
-    byId("heroOrderStatus").textContent = "Ready to start";
-    byId("heroEta").textContent = "—";
-    byId("heroEtaUnit").textContent = "Waiting for rider";
+    byId("metricEtaCaption").textContent = "Waiting for a rider.";
     byId("mapEta").textContent = "—";
     byId("riderName").textContent = "Awaiting rider";
-    byId("riderMeta").textContent = "Rider location will appear after assignment";
+    byId("riderMeta").textContent = "We'll show the rider when one accepts the delivery.";
     byId("riderPin").style.left = "73%";
     byId("riderPin").style.top = "64%";
     byId("mapEmpty").classList.remove("hidden");
@@ -128,10 +155,15 @@
 
   function setStatus(status) {
     const badge = byId("orderStatus");
-    badge.textContent = status.replaceAll("_", " ");
-    byId("heroOrderStatus").textContent = status.replaceAll("_", " ");
+    badge.textContent = statusLabel(status);
     badge.className = `order-status ${status === "DELIVERED" ? "status-done" : "status-live"}`;
-    byId("metricOrderCaption").textContent = `Current state · ${status.toLowerCase().replaceAll("_", " ")}`;
+    byId("metricOrderCaption").textContent = `Your sample order: ${statusLabel(status).toLowerCase()}.`;
+    if (status === "DELIVERED") {
+      byId("metricEta").textContent = "Done";
+      byId("metricEtaUnit").textContent = "";
+      byId("metricEtaCaption").textContent = "Your order has arrived.";
+      byId("mapEta").textContent = "Delivered";
+    }
     const stepForStatus = {
       PLACED: "placed",
       ACCEPTED: "accepted",
@@ -154,7 +186,7 @@
   function applyTracking(data) {
     if (data.status) {
       if (!state.order || state.order.lastStatus !== data.status) {
-        addEvent(`Tracking stream: order is ${data.status.toLowerCase().replaceAll("_", " ")}.`);
+        addEvent(`Order update: ${statusLabel(data.status).toLowerCase()}.`);
         if (state.order) state.order.lastStatus = data.status;
       }
       setStatus(data.status);
@@ -162,16 +194,20 @@
     if (data.rider) {
       byId("mapEmpty").classList.add("hidden");
       updateRiderPosition(data.rider.lat, data.rider.lng);
-      byId("riderName").textContent = "Tomato demo rider";
+      byId("riderName").textContent = "Your rider";
       byId("riderMeta").textContent = data.rider.online ? "Online · location just updated" : "Location may be stale";
     }
     if (data.eta_minutes !== null && data.eta_minutes !== undefined) {
       byId("metricEta").textContent = String(data.eta_minutes);
       byId("metricEtaUnit").textContent = " min";
-      byId("metricEtaCaption").textContent = "Estimated from rider location";
+      byId("metricEtaCaption").textContent = "Estimated from the rider's location.";
       byId("mapEta").textContent = `${data.eta_minutes} min`;
-      byId("heroEta").textContent = String(data.eta_minutes);
-      byId("heroEtaUnit").textContent = data.eta_minutes === 1 ? "minute" : "minutes";
+    }
+    if (data.status === "DELIVERED") {
+      byId("metricEta").textContent = "Done";
+      byId("metricEtaUnit").textContent = "";
+      byId("metricEtaCaption").textContent = "Your order has arrived.";
+      byId("mapEta").textContent = "Delivered";
     }
   }
 
@@ -184,7 +220,7 @@
       signal: controller.signal,
     });
     if (!response.ok || !response.body) throw new Error(`Tracking stream failed (${response.status})`);
-    addEvent("Authenticated order tracking stream connected.", true);
+    addEvent("Live order updates are connected.", true);
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
@@ -240,7 +276,7 @@
       }
       await sleep(900);
     }
-    throw new Error("No rider offer arrived within 30 seconds. Check that the API and dispatch worker are running.");
+    throw new Error("No rider has accepted yet. If using Docker, check that the dispatch worker is running.");
   }
 
   async function sendLocation(rider, lat, lng) {
@@ -256,15 +292,15 @@
     resetJourney();
     setBusy(true);
     try {
-      addEvent("Creating temporary customer, restaurant, and rider actors.");
+      byId("journeyFootnote").textContent = "Creating a sample customer, restaurant, and riders…";
       const actors = await api("/api/eval/actors", {
         method: "POST",
         body: { riders: 3, restaurants: 1, customers: 1, near, rider_capacity: 2 },
       });
       state.actors = actors;
       byId("metricRiders").textContent = String(actors.riders.length);
-      byId("metricRiderCaption").textContent = "Eval actors · online and ready";
-      addEvent("Three rider actors are online near the restaurant.", true);
+      byId("metricRiderCaption").textContent = "Ready to accept a delivery.";
+      addEvent(`Set up one sample customer, one restaurant, and ${actors.riders.length} riders.`, true);
 
       const customer = actors.customers[0];
       const restaurant = actors.restaurants[0];
@@ -278,13 +314,12 @@
         body: { restaurant_id: restaurant.id, total: 18.5 },
       });
       state.order = { id: order.id, lastStatus: null };
-      byId("metricOrder").textContent = `#${order.id.slice(0, 8)}`;
-      byId("orderReference").textContent = order.id;
+      byId("orderReference").textContent = `Order #${order.id.slice(0, 8)}`;
       setStatus(order.status);
       completeStep("placed");
-      addEvent(`Order ${order.id.slice(0, 8)} created with an idempotency key.`, true);
+      addEvent("Your sample order was placed.", true);
       startTracking(order.id, customer.token).catch((error) => {
-        if (error.name !== "AbortError") addEvent(`Tracking stream: ${errorMessage(error)}`);
+        if (error.name !== "AbortError") addEvent(`Live order updates could not start: ${errorMessage(error)}`);
       });
 
       await api(`/api/eval/orders/${encodeURIComponent(order.id)}/pay`, {
@@ -292,29 +327,32 @@
         token: customer.token,
       });
       completeStep("paid");
-      addEvent("Demo payment recorded by the server; no real charge was made.", true);
+      byId("journeyFootnote").textContent = "Your pretend payment is confirmed. The restaurant is receiving the order…";
+      addEvent("Test payment confirmed. No money was charged.", true);
       await changeOrderStatus(order.id, restaurant.token, "ACCEPTED");
       setStatus("ACCEPTED");
-      addEvent("Restaurant accepted the paid order.", true);
+      addEvent("The restaurant accepted your order.", true);
       await changeOrderStatus(order.id, restaurant.token, "READY");
       setStatus("READY");
-      addEvent("Restaurant marked the order ready; dispatch was queued.", true);
+      byId("journeyFootnote").textContent = "The food is ready. Looking for a nearby rider…";
+      addEvent("The food is ready. Looking for a rider.", true);
       const assigned = await waitForOffer(actors, order.id);
       state.rider = assigned.rider;
       byId("mapEmpty").classList.add("hidden");
-      byId("riderName").textContent = "Tomato demo rider";
-      byId("riderMeta").textContent = "Offer accepted · capacity reserved";
-      byId("riderAvatar").textContent = "R";
+      byId("riderName").textContent = "Your rider is ready";
+      byId("riderMeta").textContent = "Accepted your delivery.";
       byId("pingRider")?.removeAttribute("disabled");
       completeStep("assigned");
       setStatus("READY");
-      addEvent("A single rider accepted the offer; competing offers were released.", true);
+      addEvent("A nearby rider accepted the delivery.", true);
 
       await sendLocation(assigned.rider, near.lat + 0.0032, near.lng + 0.0035);
       await sleep(700);
       await changeOrderStatus(order.id, assigned.rider.token, "PICKED_UP");
       setStatus("PICKED_UP");
-      addEvent("Rider picked up the order; live location is streaming.", true);
+      byId("journeyFootnote").textContent = "Your rider picked up the food and is on the way.";
+      byId("riderMeta").textContent = "Picked up your order · location updates live.";
+      addEvent("The rider picked up your order.", true);
       const route = [
         [near.lat + 0.0025, near.lng + 0.0028],
         [near.lat + 0.0015, near.lng + 0.0018],
@@ -327,9 +365,10 @@
       await changeOrderStatus(order.id, assigned.rider.token, "DELIVERED");
       setStatus("DELIVERED");
       completeStep("delivered");
-      addEvent("Order delivered; rider capacity has been released.", true);
-      byId("journeyFootnote").textContent = "Complete. Ask support about the delivered order below.";
-      toast("Demo complete. The full order lifecycle was exercised.");
+      addEvent("Your order was delivered.", true);
+      byId("journeyFootnote").textContent = "All done! You can ask a question about this order below.";
+      byId("supportAnswer").textContent = "Your order is ready. Ask a question about it.";
+      toast("Your sample delivery is complete.");
     } catch (error) {
       const message = errorMessage(error);
       addEvent(message);
@@ -365,11 +404,11 @@
     const question = questionInput.value.trim();
     if (!question) return;
     if (!state.actors || !state.order) {
-      toast("Run the demo first so support has an order to inspect.", true);
+      toast("Start the demo first so support has an order to check.", true);
       return;
     }
     const output = byId("supportAnswer");
-    output.textContent = "Checking order and rider records…";
+    output.textContent = "Checking your order…";
     try {
       const answer = await api("/api/support/ask", {
         method: "POST",
@@ -381,9 +420,9 @@
       mark.className = "answer-mark";
       mark.textContent = "✳";
       const text = document.createElement("span");
-      text.textContent = answer.answer;
+      text.textContent = simpleSupportAnswer(answer);
       output.append(mark, text);
-      addEvent(`Grounded support answered: "${question}".`, true);
+      addEvent("Support checked your question against the order details.", true);
       questionInput.value = "";
     } catch (error) {
       output.textContent = errorMessage(error);
@@ -397,7 +436,7 @@
       const ping = await sendLocation(state.rider, near.lat + 0.0004, near.lng + 0.0004);
       updateRiderPosition(ping.lat, ping.lng);
       byId("riderMeta").textContent = "Online · location just updated";
-      addEvent("Rider sent a fresh authenticated location ping.", true);
+      addEvent("The rider sent a new location update.", true);
     } catch (error) {
       toast(errorMessage(error), true);
     }
