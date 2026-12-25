@@ -57,3 +57,10 @@ This is a 50,000 orders/day local SQLite workload diagnostic, not evidence of pr
 - Containerized API, PostgreSQL, Redis, and distributed worker services started and `/health` returned `{"status":"ok","service":"tomato-live"}`.
 - Clean 300-order/100-rider run: 69 assignments, `double_assignments: 0`, elapsed 173.339 seconds.
 - The 69 successful assignments are a serial-simulator/offer-expiration throughput result. Persisted state showed no duplicate order assignment; PostgreSQL integration proves the single-winner compare-and-set behavior.
+
+## Publication
+
+- Public repository: https://github.com/ambatieswar/tomato-live
+- Public repository status: verified `isPrivate=false`
+- No hosting provider credentials or deployment CLI were available in this environment, so no external public live URL was created.
+- Local container deployment remains available with `docker compose up -d --build db redis api worker`.
