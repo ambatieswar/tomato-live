@@ -86,29 +86,34 @@ def main():
     restaurant_headers = {"Authorization": f"Bearer {restaurant['token']}"}
     customer_headers = {"Authorization": f"Bearer {customer['token']}"}
     started = time.monotonic()
+    rider_worker_count = min(args.riders, 10)
+    rider_groups = [
+        [(item, index) for index, item in enumerate(riders) if index % rider_worker_count == group]
+        for group in range(rider_worker_count)
+    ]
 
-    def move_rider(item, index):
+    def move_riders(items):
         nonlocal ping_errors
-        headers = rider_headers[item["id"]]
         with httpx.Client(base_url=args.base_url, timeout=8) as client:
             tick = 0
             while not stop.is_set():
-                if tick == 0 and stop.wait(index * 0.05):
-                    break
-                lat = 17.385 + ((index % 20) - 10) * 0.001 + (tick % 4) * 0.0001
-                lng = 78.4867 + ((index // 20) - 2) * 0.001 + (tick % 4) * 0.0001
-                try:
-                    result = client.post(
-                        f"/api/riders/{item['id']}/location",
-                        json={"lat": lat, "lng": lng},
-                        headers=headers,
-                    )
-                    if result.status_code != 200:
+                for item, index in items:
+                    if tick == 0 and stop.wait(index * 0.05):
+                        return
+                    lat = 17.385 + ((index % 20) - 10) * 0.001 + (tick % 4) * 0.0001
+                    lng = 78.4867 + ((index // 20) - 2) * 0.001 + (tick % 4) * 0.0001
+                    try:
+                        result = client.post(
+                            f"/api/riders/{item['id']}/location",
+                            json={"lat": lat, "lng": lng},
+                            headers=rider_headers[item["id"]],
+                        )
+                        if result.status_code != 200:
+                            with counts_lock:
+                                ping_errors += 1
+                    except httpx.RequestError:
                         with counts_lock:
                             ping_errors += 1
-                except httpx.RequestError:
-                    with counts_lock:
-                        ping_errors += 1
                 tick += 1
                 stop.wait(10)
 
@@ -148,70 +153,73 @@ def main():
                 return None, f"ready: {ready.status_code}"
             return order["id"], None
 
-    def poll_rider(item, index):
+    def poll_riders(items):
         nonlocal offer_poll_count, offers_seen, offer_poll_errors
         nonlocal offer_accept_errors, delivery_status_errors
-        headers = rider_headers[item["id"]]
         with httpx.Client(base_url=args.base_url, timeout=5) as client:
-            if stop.wait(index * 0.05):
-                return
+            first_cycle = True
             while not stop.is_set() and time.monotonic() - started < args.duration:
-                try:
-                    response = client.get(
-                        f"/api/riders/{item['id']}/offers",
-                        headers=headers,
-                    )
-                except httpx.RequestError:
-                    with counts_lock:
-                        offer_poll_errors += 1
-                    stop.wait(1)
-                    continue
-                if response.status_code != 200:
-                    with counts_lock:
-                        offer_poll_errors += 1
-                    stop.wait(1)
-                    continue
-                offers = response.json().get("offers", [])
-                with counts_lock:
-                    offer_poll_count += 1
-                    offers_seen += len(offers)
-                for offer in offers:
-                    with counts_lock:
-                        if offer["order_id"] in assigned_ids:
-                            continue
+                for item, index in items:
+                    if first_cycle and stop.wait(index * 0.05):
+                        return
+                    if stop.is_set() or time.monotonic() - started >= args.duration:
+                        break
+                    headers = rider_headers[item["id"]]
                     try:
-                        accepted = client.post(
-                            f"/api/riders/{item['id']}/offers/{offer['offer_id']}/accept",
+                        response = client.get(
+                            f"/api/riders/{item['id']}/offers",
                             headers=headers,
                         )
                     except httpx.RequestError:
                         with counts_lock:
-                            offer_accept_errors += 1
+                            offer_poll_errors += 1
                         continue
-                    if accepted.status_code != 200:
+                    if response.status_code != 200:
                         with counts_lock:
-                            offer_accept_errors += 1
+                            offer_poll_errors += 1
                         continue
+                    offers = response.json().get("offers", [])
                     with counts_lock:
-                        assigned_ids.add(offer["order_id"])
-                    for status in ("PICKED_UP", "DELIVERED"):
+                        offer_poll_count += 1
+                        offers_seen += len(offers)
+                    for offer in offers:
+                        with counts_lock:
+                            if offer["order_id"] in assigned_ids:
+                                continue
                         try:
-                            result = client.post(
-                                f"/api/orders/{offer['order_id']}/status",
-                                json={"status": status},
+                            accepted = client.post(
+                                f"/api/riders/{item['id']}/offers/{offer['offer_id']}/accept",
                                 headers=headers,
                             )
                         except httpx.RequestError:
                             with counts_lock:
-                                delivery_status_errors += 1
+                                offer_accept_errors += 1
                             continue
-                        if result.status_code != 200:
+                        if accepted.status_code != 200:
                             with counts_lock:
-                                delivery_status_errors += 1
-                stop.wait(5)
+                                offer_accept_errors += 1
+                            continue
+                        with counts_lock:
+                            assigned_ids.add(offer["order_id"])
+                        for status in ("PICKED_UP", "DELIVERED"):
+                            try:
+                                result = client.post(
+                                    f"/api/orders/{offer['order_id']}/status",
+                                    json={"status": status},
+                                    headers=headers,
+                                )
+                            except httpx.RequestError:
+                                with counts_lock:
+                                    delivery_status_errors += 1
+                                continue
+                            if result.status_code != 200:
+                                with counts_lock:
+                                    delivery_status_errors += 1
+                first_cycle = False
+                stop.wait(2)
 
-    rider_pool = ThreadPoolExecutor(max_workers=args.riders)
-    rider_futures = [rider_pool.submit(move_rider, item, i) for i, item in enumerate(riders)]
+    rider_pool = ThreadPoolExecutor(max_workers=rider_worker_count)
+    rider_futures = [rider_pool.submit(move_riders, group) for group in rider_groups]
 
     monitor_stop = threading.Event()
 
@@ -228,11 +236,8 @@ def main():
 
     monitor = threading.Thread(target=monitor_capacity, daemon=True)
     monitor.start()
-    poll_pool = ThreadPoolExecutor(max_workers=args.riders)
-    poll_futures = [
-        poll_pool.submit(poll_rider, item, index)
-        for index, item in enumerate(riders)
-    ]
+    poll_pool = ThreadPoolExecutor(max_workers=rider_worker_count)
+    poll_futures = [poll_pool.submit(poll_riders, group) for group in rider_groups]
 
     provision_pool = ThreadPoolExecutor(max_workers=min(args.orders, max(8, args.riders // 10)))
     provision_futures = {
