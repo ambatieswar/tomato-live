@@ -1,10 +1,12 @@
 from __future__ import annotations
 import asyncio, hashlib, hmac, json, math, time, uuid
 from datetime import datetime, timezone, timedelta
+from pathlib import Path
 from typing import Literal
 from fastapi import FastAPI, Depends, Header, HTTPException, Request, Response
-from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi.responses import StreamingResponse, JSONResponse, FileResponse
 from fastapi.exceptions import RequestValidationError
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, EmailStr, ConfigDict
 from sqlalchemy import select, update, and_, or_, desc, case
 from sqlalchemy.exc import IntegrityError
@@ -18,6 +20,8 @@ from .dispatch_queue import set_loop, enqueue
 
 app = FastAPI(title="Tomato Live API", version="1.0.0", description="Race-safe food dispatch, tracking, payment verification, and grounded support.")
 Base.metadata.create_all(bind=engine)
+STATIC_DIR = Path(__file__).parent / "static"
+app.mount("/assets", StaticFiles(directory=str(STATIC_DIR)), name="assets")
 
 class RegisterIn(BaseModel):
     email: EmailStr
@@ -180,6 +184,10 @@ async def dispatch_loop():
 
 @app.get('/health')
 def health(): return {'status':'ok','service':'tomato-live'}
+
+@app.get('/', include_in_schema=False)
+def demo_home():
+    return FileResponse(STATIC_DIR / "index.html")
 
 @app.post('/api/auth/register', status_code=201)
 def register(body:RegisterIn, db:Session=Depends(get_db)):
@@ -405,6 +413,22 @@ async def payment_webhook(request:Request,x_signature:str=Header(default=''),db:
         if existing and existing.order_id==order.id: return {'received':True,'duplicate':True}
         fail(409,'payment_event_conflict','Payment event could not be processed')
     return {'received':True,'payment_succeeded':True,'order_id':order.id}
+
+@app.post('/api/eval/orders/{order_id}/pay')
+def eval_demo_payment(order_id:str,db:Session=Depends(get_db),user:User=Depends(require_roles('customer'))):
+    if not settings.enable_eval_actors:
+        fail(404,'not_found','Endpoint is disabled')
+    require_uuid(order_id,'order_id')
+    order=db.scalar(select(Order).where(Order.id==order_id).with_for_update())
+    if not order: fail(404,'order_not_found','Order not found')
+    if order.customer_id!=user.id: fail(403,'forbidden','You do not own this order')
+    if order.payment_succeeded:
+        return {'received':True,'duplicate':True,'order_id':order.id}
+    event_id=f'eval-{uuid.uuid4()}'
+    db.add(PaymentEvent(id=event_id,order_id=order.id,event_type='payment.succeeded'))
+    order.payment_succeeded=True
+    db.commit()
+    return {'received':True,'payment_succeeded':True,'order_id':order.id,'demo':True}
 
 @app.post('/api/support/ask')
 def support_ask(body:SupportIn,db:Session=Depends(get_db),user:User=Depends(current_user)):

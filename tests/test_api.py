@@ -61,6 +61,8 @@ def test_health_docs_openapi_and_eval_actor_contract(client):
     assert client.get("/health").status_code == 200
     assert client.get("/docs").status_code == 200
     assert client.get("/openapi.json").status_code == 200
+    assert client.get("/").status_code == 200
+    assert client.get("/assets/app.js").status_code == 200
 
     actors = eval_actors(client, riders=2, restaurants=1, customers=2)
     assert len(actors["riders"]) == 2
@@ -70,6 +72,31 @@ def test_health_docs_openapi_and_eval_actor_contract(client):
     for user in actors["riders"] + actors["restaurants"] + actors["customers"]:
         payload = jwt.decode(user["token"], settings.jwt_secret, algorithms=["HS256"])
         assert payload["sub"]
+
+
+def test_eval_demo_payment_is_gated_idempotent_and_customer_scoped(client, monkeypatch):
+    actors = eval_actors(client, customers=2)
+    order = create_order(
+        client, actors["customers"][0], actors["restaurants"][0], "demo-payment"
+    ).json()
+    path = f"/api/eval/orders/{order['id']}/pay"
+
+    other_customer = client.post(
+        path, headers=auth(actors["customers"][1])
+    )
+    assert other_customer.status_code == 403
+
+    paid = client.post(path, headers=auth(actors["customers"][0]))
+    assert paid.status_code == 200
+    assert paid.json()["payment_succeeded"] is True
+
+    replay = client.post(path, headers=auth(actors["customers"][0]))
+    assert replay.status_code == 200
+    assert replay.json()["duplicate"] is True
+
+    monkeypatch.setattr(settings, "enable_eval_actors", False)
+    disabled = client.post(path, headers=auth(actors["customers"][0]))
+    assert disabled.status_code == 404
 
 
 def test_eval_actor_validation_and_disabled_mode(client, monkeypatch):

@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f5f0">
+  <title>Tomato Live — Dispatch Console</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="Main navigation">
+      <a class="brand" href="/" aria-label="Tomato Live home">
+        <span class="brand-mark" aria-hidden="true">t</span>
+        <span class="brand-copy"><strong>tomato</strong><small>LIVE OPERATIONS</small></span>
+      </a>
+
+      <div class="workspace-label">WORKSPACE</div>
+      <nav class="nav-list">
+        <a class="nav-item active" href="#overview"><span class="nav-icon">◫</span>Overview</a>
+        <a class="nav-item" href="#journey"><span class="nav-icon">↗</span>Order journey</a>
+        <a class="nav-item" href="#fleet"><span class="nav-icon">⌖</span>Rider fleet</a>
+        <a class="nav-item" href="#support"><span class="nav-icon">✳</span>Grounded support</a>
+      </nav>
+
+      <div class="sidebar-spacer"></div>
+      <div class="sidebar-note">
+        <span class="note-dot"></span>
+        <div><strong>Demo mode</strong><small>Tokens stay in this tab</small></div>
+      </div>
+      <a class="nav-item docs-link" href="/docs" target="_blank" rel="noreferrer">
+        <span class="nav-icon">⌘</span>API reference <span class="external">↗</span>
+      </a>
+      <div class="sidebar-footer">TOMATO LIVE <span>ROUND 2</span></div>
+    </aside>
+
+    <main class="main-content" id="overview">
+      <header class="topbar">
+        <div class="crumb"><span>Operations</span><b>/</b><strong>Overview</strong></div>
+        <div class="topbar-actions">
+          <div class="api-status" id="apiStatus" role="status">
+            <span class="status-dot checking"></span><span>Connecting to API</span>
+          </div>
+          <button class="icon-button" id="refreshHealth" type="button" aria-label="Check API connection" title="Check API connection">↻</button>
+          <a class="button button-small button-quiet" href="/docs" target="_blank" rel="noreferrer">Open API docs <span>↗</span></a>
+        </div>
+      </header>
+
+      <div class="content-wrap">
+        <section class="hero">
+          <div class="hero-copy">
+            <p class="eyebrow"><span class="eyebrow-line"></span>LIVE DISPATCH CONSOLE</p>
+            <h1>Good food.<br><em>Right on time.</em></h1>
+            <p class="hero-description">Watch a real order move from checkout to doorstep, powered by Tomato Live's dispatch, payments, tracking, and support APIs.</p>
+            <div class="hero-actions">
+              <button class="button button-primary" id="runDemo" type="button">
+                <span class="button-play" aria-hidden="true">▶</span>
+                <span id="runDemoText">Run live demo</span>
+              </button>
+              <span class="hero-hint">~30 sec · no real payment</span>
+            </div>
+          </div>
+          <div class="hero-art" aria-hidden="true">
+            <div class="art-orbit orbit-one"></div>
+            <div class="art-orbit orbit-two"></div>
+            <div class="art-sun"></div>
+            <div class="food-plate">
+              <div class="plate-ring"></div>
+              <div class="plate-food">
+                <span class="food-leaf leaf-one"></span><span class="food-leaf leaf-two"></span>
+                <span class="food-dot dot-one"></span><span class="food-dot dot-two"></span><span class="food-dot dot-three"></span>
+              </div>
+            </div>
+            <div class="floating-tag tag-order"><span class="tag-icon">✓</span><span><small>DEMO STATUS</small><b id="heroOrderStatus">Ready to start</b></span></div>
+            <div class="floating-tag tag-eta"><span class="eta-number" id="heroEta">—</span><span><small>LIVE ETA</small><b id="heroEtaUnit">Waiting for rider</b></span></div>
+            <span class="art-spark spark-one">✳</span><span class="art-spark spark-two">✳</span>
+          </div>
+          <div class="hero-bottom"><span>HYDERABAD, IN</span><span class="hero-bottom-line"></span><span>BUILT FOR THE LAST MILE</span></div>
+        </section>
+
+        <section class="metric-grid" aria-label="Live demo metrics">
+          <article class="metric-card">
+            <div class="metric-top"><span class="metric-label">ACTIVE DEMO ORDER</span><span class="metric-symbol symbol-red">↗</span></div>
+            <strong class="metric-value" id="metricOrder">—</strong>
+            <span class="metric-caption" id="metricOrderCaption">Run the demo to create an order</span>
+          </article>
+          <article class="metric-card">
+            <div class="metric-top"><span class="metric-label">RIDER FLEET</span><span class="metric-symbol symbol-green">⌖</span></div>
+            <strong class="metric-value"><span id="metricRiders">0</span><small> riders</small></strong>
+            <span class="metric-caption" id="metricRiderCaption">No demo actors yet</span>
+          </article>
+          <article class="metric-card">
+            <div class="metric-top"><span class="metric-label">LIVE ETA</span><span class="metric-symbol symbol-gold">◷</span></div>
+            <strong class="metric-value"><span id="metricEta">—</span><small id="metricEtaUnit"></small></strong>
+            <span class="metric-caption" id="metricEtaCaption">Updates from the tracking stream</span>
+          </article>
+          <article class="metric-card metric-card-dark">
+            <div class="metric-top"><span class="metric-label">ASSIGNMENT SAFETY</span><span class="metric-symbol symbol-white">✓</span></div>
+            <strong class="metric-value">Atomic</strong>
+            <span class="metric-caption">Database claim · capacity reserved</span>
+          </article>
+        </section>
+
+        <div class="section-heading" id="journey">
+          <div><p class="eyebrow">THE ORDER LIFECYCLE</p><h2>One order, every handoff.</h2></div>
+          <div class="order-reference" id="orderReference">No order selected</div>
+        </div>
+
+        <section class="operations-grid">
+          <article class="panel journey-panel">
+            <div class="panel-heading">
+              <div><span class="panel-kicker">LIVE ORDER</span><h3>Journey timeline</h3></div>
+              <span class="order-status status-muted" id="orderStatus">WAITING</span>
+            </div>
+            <ol class="journey-list" id="journeyList">
+              <li class="journey-step" data-step="placed"><span class="step-marker">1</span><span class="step-copy"><strong>Order placed</strong><small>Customer checkout + idempotency key</small></span><time>—</time></li>
+              <li class="journey-step" data-step="paid"><span class="step-marker">2</span><span class="step-copy"><strong>Payment recorded</strong><small>Simulated demo payment · server-side only</small></span><time>—</time></li>
+              <li class="journey-step" data-step="accepted"><span class="step-marker">3</span><span class="step-copy"><strong>Restaurant accepted</strong><small>Role-scoped lifecycle transition</small></span><time>—</time></li>
+              <li class="journey-step" data-step="ready"><span class="step-marker">4</span><span class="step-copy"><strong>Ready for dispatch</strong><small>Durable queue → closest eligible rider</small></span><time>—</time></li>
+              <li class="journey-step" data-step="assigned"><span class="step-marker">5</span><span class="step-copy"><strong>Rider assigned</strong><small>One winner · competing offers released</small></span><time>—</time></li>
+              <li class="journey-step" data-step="picked"><span class="step-marker">6</span><span class="step-copy"><strong>Picked up</strong><small>Rider location updates live</small></span><time>—</time></li>
+              <li class="journey-step" data-step="delivered"><span class="step-marker">7</span><span class="step-copy"><strong>Delivered</strong><small>Capacity released for the next order</small></span><time>—</time></li>
+            </ol>
+            <div class="journey-footer"><span class="pulse-dot"></span><span id="journeyFootnote">Ready when you are. Start a demo to see the full lifecycle.</span></div>
+          </article>
+
+          <article class="panel map-panel" id="fleet">
+            <div class="panel-heading map-heading">
+              <div><span class="panel-kicker">RIDER TRACKING</span><h3>Last-mile view</h3></div>
+              <span class="live-label"><span class="live-pulse"></span>LIVE</span>
+            </div>
+            <div class="map-canvas">
+              <svg class="map-lines" viewBox="0 0 500 300" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+                <path d="M-20 70 C70 90 95 40 185 68 S325 112 520 48" />
+                <path d="M-10 220 C75 190 115 238 200 205 S330 150 520 210" />
+                <path d="M70 -20 C105 75 68 123 127 180 S176 245 153 330" />
+                <path d="M305 -20 C275 60 335 120 299 180 S317 251 356 330" />
+                <path d="M430 -20 C390 65 432 118 414 175 S450 255 420 330" />
+                <path d="M-20 145 L520 145" class="street-major" />
+                <path d="M248 -20 L248 330" class="street-major" />
+                <path d="M115 60 L380 250" class="route-line" id="routeLine" />
+              </svg>
+              <div class="map-park park-one"></div><div class="map-park park-two"></div>
+              <span class="map-neighborhood neighborhood-one">BANJARA HILLS</span>
+              <span class="map-neighborhood neighborhood-two">JUBILEE HILLS</span>
+              <span class="map-pin restaurant-pin"><span>R</span></span>
+              <span class="map-pin rider-pin" id="riderPin"><span>↗</span></span>
+              <div class="map-legend"><span><i class="legend-restaurant"></i>Restaurant</span><span><i class="legend-rider"></i>Rider</span></div>
+              <div class="map-empty" id="mapEmpty"><span class="map-empty-icon">⌖</span><strong>Your route will appear here</strong><small>Start a demo to dispatch a rider</small></div>
+            </div>
+            <div class="map-summary">
+              <div class="rider-avatar" id="riderAvatar">R</div>
+              <div class="rider-info"><strong id="riderName">Awaiting rider</strong><small id="riderMeta">Rider location will appear after assignment</small></div>
+              <div class="map-eta"><strong id="mapEta">—</strong><small>ETA</small></div>
+              <button class="text-button ping-button" id="pingRider" type="button" disabled title="Send a rider location ping">Ping</button>
+            </div>
+          </article>
+        </section>
+
+        <section class="bottom-grid">
+          <article class="panel support-panel" id="support">
+            <div class="panel-heading">
+              <div><span class="panel-kicker">TOOL-GROUNDED ANSWERS</span><h3>Ask order support</h3></div>
+              <span class="grounded-badge">● GROUNDED</span>
+            </div>
+            <p class="panel-description">Answers are based on the order and rider records. No invented status, no external LLM.</p>
+            <form id="supportForm" class="support-form">
+              <label class="visually-hidden" for="supportQuestion">Ask about your order</label>
+              <input id="supportQuestion" type="text" maxlength="1000" placeholder="Is my order running late?" required>
+              <button class="button button-primary button-square" type="submit" aria-label="Ask support">↗</button>
+            </form>
+            <div class="support-answer" id="supportAnswer" aria-live="polite"><span class="answer-mark">✳</span><span>Run the demo, then ask a question about the live order.</span></div>
+          </article>
+
+          <article class="panel activity-panel">
+            <div class="panel-heading">
+              <div><span class="panel-kicker">SYSTEM ACTIVITY</span><h3>Event stream</h3></div>
+              <button class="text-button" id="clearEvents" type="button">Clear</button>
+            </div>
+            <ol class="event-list" id="eventList" aria-live="polite" aria-relevant="additions">
+              <li class="empty-event">Waiting for the first event…</li>
+            </ol>
+          </article>
+        </section>
+
+        <footer class="page-footer">
+          <span><span class="footer-mark">t</span> Tomato Live Dispatch</span>
+          <span>No real payment · Tokens stay in tab; demo records persist in DB</span>
+          <span>API <b id="footerApi">checking</b></span>
+        </footer>
+      </div>
+    </main>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

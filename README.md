@@ -27,7 +27,9 @@ uvicorn app.main:app --reload
 
 Copy `.env.example` as `.env` and keep `ENABLE_EVAL_ACTORS=false` outside local/evaluation use.
 
-Open `http://127.0.0.1:8000/docs`. `docker compose up --build -d` starts API, PostgreSQL, Redis, and the separate dispatch worker. For external PostgreSQL, set `DATABASE_URL=postgresql+psycopg://user:password@host:5432/dbname`.
+Open `http://127.0.0.1:8000/` for the responsive live operations dashboard or `http://127.0.0.1:8000/docs` for the API reference. The dashboard's **Run live demo** button exercises generated demo actors, order creation, a simulated payment, restaurant transitions, worker-based rider dispatch, authenticated SSE tracking, rider location updates, and grounded support. It requires `ENABLE_EVAL_ACTORS=true` and the API, PostgreSQL, Redis, and dispatch worker to be running. Demo actors and orders persist in the configured database; bearer tokens remain in the browser tab's memory only. The simulated-payment endpoint is available only while evaluator actors are enabled and never charges money; keep evaluator endpoints disabled on public production deployments.
+
+`docker compose up --build -d` starts API, PostgreSQL, Redis, and the separate dispatch worker. For external PostgreSQL, set `DATABASE_URL=postgresql+psycopg://user:password@host:5432/dbname`.
 
 ## Environment variables
 | Variable | Purpose | Default |
@@ -80,6 +82,7 @@ Set `REDIS_URL=redis://host:6379/0` to store rider positions in Redis GEO. Dispa
 - `POST /api/payments/webhook`
 - `POST /api/support/ask`
 - `POST /api/eval/actors` (only when enabled)
+- `POST /api/eval/orders/{id}/pay` (simulated payment, only when evaluator actors are enabled)
 
 Application and request-validation errors use `detail.code` and `detail.message`; field errors are included in `detail.errors`.
 
@@ -195,7 +198,7 @@ The Docker API command applies migrations before startup. Docker Compose separat
 
 ## Feature status
 
-- API, JWT role checks, order state machine, idempotency, signed payments, SSE, deterministic grounded support: implemented and covered by local tests.
+- API, JWT role checks, order state machine, idempotency, signed payments, SSE, deterministic grounded support, and the same-origin showcase dashboard: implemented and covered by local tests.
 - PostgreSQL assignment/capacity concurrency, Redis GEO candidate search, Redis Streams worker, Alembic: integration-tested locally.
 - Public hosting and availability through Jan 31: not configured by this repository; deploy with your hosting provider and verify its public URL before submission.
 

@@ -1,5 +1,11 @@
 # Tomato Live Test Report
 
+## Frontend follow-up
+
+- `python -m pytest -q` against an isolated SQLite database: **27 passed**, **6 PostgreSQL integration tests skipped**. `node --check app\static\app.js` passed.
+- The FastAPI-served dashboard and static assets returned HTTP 200. A browser smoke run completed the full simulated order journey against an isolated SQLite database and local dispatch loop, including generated demo actors, rider assignment, authenticated tracking, location updates, delivery, and a grounded support response.
+- PostgreSQL/Redis-specific integration tests were not part of this follow-up run; the historical isolated PostgreSQL/Redis results below remain the latest integration benchmark.
+
 ## Latest local verification
 
 The PostgreSQL/Redis checks used the dedicated `tomato_test` database and Redis DB 1. The PostgreSQL cleanup fixture was enabled explicitly with `TOMATO_TEST_ALLOW_TRUNCATE=true`; the application database and Redis DB 0 were not used.
