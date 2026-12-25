@@ -143,15 +143,45 @@ See `TEST_PLAN.md`, `TEST_REPORT.md`, and `scripts/README.md`. The suite include
 
 ## Dispatch simulator
 
-The simulator creates 300 ready orders and moves 100 riders by default:
+The simulator creates 300 paid, ready orders and moves 100 riders by default. For benchmark runs, use the dedicated `tomato_test` database and Redis DB 1, not the Compose application database (`tomato`) or Redis DB 0. Create `tomato_test` once and apply migrations:
 
 ```powershell
-$env:ENABLE_EVAL_ACTORS="true"
-docker compose up --build -d
-python scripts/simulator.py --base-url http://127.0.0.1:8000 --database-url "postgresql+psycopg://tomato:tomato@127.0.0.1:15432/tomato" --riders 100 --orders 300 --duration 120
+$env:DATABASE_URL="postgresql+psycopg://tomato:tomato@127.0.0.1:15432/tomato_test"
+docker compose up -d db redis
+docker compose exec -T db psql -U tomato -d postgres -c "CREATE DATABASE tomato_test;"
+alembic upgrade head
 ```
 
-The script moves each rider every five seconds, creates paid READY orders concurrently, polls offers concurrently, completes accepted deliveries to release capacity, then queries persisted assignments, accepted-offer duplicates, and capacity. It refuses non-local base URLs; run against staging only after explicitly changing that guard and authorizing the service.
+Before each benchmark, run the guarded cleanup test. It only clears `tomato_test` and Redis DB 1:
+
+```powershell
+$env:DATABASE_URL="postgresql+psycopg://tomato:tomato@127.0.0.1:15432/tomato_test"
+$env:REDIS_URL="redis://127.0.0.1:6379/1"
+$env:JWT_SECRET="test-secret-long-enough-for-regression-only"
+$env:PAYMENT_WEBHOOK_SECRET="whsec_aiopen_r2_test"
+$env:ENABLE_EVAL_ACTORS="true"
+$env:TOMATO_TEST_ALLOW_TRUNCATE="true"
+python -m pytest tests/test_integration.py::test_guarded_fixture_cleans_only_isolated_services -q
+```
+
+Start the API and worker in separate terminals. Set `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `PAYMENT_WEBHOOK_SECRET`, and `ENABLE_EVAL_ACTORS=true` in each terminal:
+
+```powershell
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8001
+```
+
+```powershell
+python -m app.worker
+```
+
+Run the simulator from another terminal:
+
+```powershell
+$env:DATABASE_URL="postgresql+psycopg://tomato:tomato@127.0.0.1:15432/tomato_test"
+python scripts/simulator.py --base-url http://127.0.0.1:8001 --database-url $env:DATABASE_URL --riders 100 --orders 300 --duration 120
+```
+
+The script moves riders every ten seconds, provisions orders concurrently, polls rider offers in bounded groups, completes accepted deliveries to release capacity, and reports in-window versus final persisted assignments, errors, duplicates, and capacity. It refuses non-local base URLs; run against staging only after explicitly changing that guard and authorizing the service.
 
 ## Alembic migrations
 

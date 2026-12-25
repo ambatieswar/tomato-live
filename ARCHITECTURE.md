@@ -54,7 +54,7 @@ This challenge implementation has a Redis Streams worker consumer group and a da
 - `payment_events` deduplicates verified webhook event IDs. `location_pings` keeps bounded diagnostic history while current coordinates are stored on `riders` and mirrored to Redis GEO. `support_logs` records grounded delay classifications.
 
 ## Verification status
-The repository has 28 tests covering authentication, lifecycle, idempotency, signed webhooks, dispatch, locations, tracking, evaluation actors, and grounded support. PostgreSQL integration, Redis GEO, and worker-container execution are tested locally. Real payment-provider behavior and hosted deployment are not tested.
+The repository has 32 tests covering authentication, lifecycle, idempotency, signed webhooks, dispatch, locations, tracking, evaluation actors, and grounded support. PostgreSQL integration and Redis GEO are tested locally; the worker module is not exercised by pytest. The local 100-rider/300-order two-minute target was not met, and real payment-provider behavior and hosted deployment are not tested.
 
 ## Queue and location flow
 - `READY` status commits the order first, then appends `order_id` to the Redis Streams dispatch queue.
