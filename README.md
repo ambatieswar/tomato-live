@@ -210,7 +210,7 @@ The Docker API command applies migrations before startup. Docker Compose separat
 
 - API, JWT role checks, order state machine, idempotency, signed payments, SSE, deterministic grounded support, and the same-origin showcase dashboard: implemented and covered by local tests.
 - PostgreSQL assignment/capacity concurrency, Redis GEO candidate search, Redis Streams worker, Alembic: integration-tested locally.
-- Public hosting: deployed at [tomato-live-xi.vercel.app](https://tomato-live-xi.vercel.app); `/health`, `/docs`, and the dashboard return HTTP 200. The full public demo flow still needs verification after the evaluator setting is deployed.
+- Public hosting: deployed at [tomato-live-xi.vercel.app](https://tomato-live-xi.vercel.app); `/health`, `/docs`, and the dashboard return HTTP 200. The public demo flow was verified end to end, including test payment, restaurant progression, rider assignment/location, delivery, and grounded support.
 
 ## AI usage
 
