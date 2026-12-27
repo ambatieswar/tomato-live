@@ -1,6 +1,6 @@
-# Tomato Live — order dispatch & live tracking backend
+# Tomato Live — food delivery dispatch & live tracking
 
-A FastAPI backend for the Tomato Live Round 2 brief. It prioritizes the tested API contract, server-side validation, signed/idempotent payment events, durable database state, and a separate polling dispatch worker. API docs are generated at `/docs`.
+A FastAPI backend and beginner-friendly demo dashboard for the Tomato Live Round 2 brief. The dashboard at `/` walks through a sample order, rider dispatch and tracking, and grounded support. The API prioritizes server-side validation, signed/idempotent payment events, durable database state, and a separate dispatch worker. API docs are generated at `/docs`.
 
 ## Stack and design
 - **FastAPI + Pydantic**: request validation and OpenAPI.
@@ -88,7 +88,7 @@ Application and request-validation errors use `detail.code` and `detail.message`
 
 ## Evaluator test actors
 
-For an evaluation deployment only, set `ENABLE_EVAL_ACTORS=true`. Call `POST /api/eval/actors` with rider, restaurant, customer counts and `near` coordinates. Its response creates temporary test users and returns role-scoped bearer tokens; use those tokens as the evaluation login credentials. Keep the flag off outside the evaluation window.
+For an evaluation deployment only, set `ENABLE_EVAL_ACTORS=true`. Call `POST /api/eval/actors` with rider, restaurant, customer counts and `near` coordinates. Its response creates test users and returns role-scoped bearer tokens; use those tokens as the evaluation login credentials. The generated users and orders remain in the configured database until it is cleaned; the API does not automatically remove them. The dashboard keeps bearer tokens in the current browser tab's memory. Keep evaluator endpoints disabled outside the evaluation window.
 
 Example request:
 
@@ -102,7 +102,7 @@ Example request:
 }
 ```
 
-Use each returned actor's `token` as a `Bearer` token for that role. There are no shared or hard-coded evaluator passwords; generated actors are disposable test identities.
+Use each returned actor's `token` as a `Bearer` token for that role. There are no shared or hard-coded evaluator passwords; generated test records persist until the configured database is cleaned.
 
 ## Payment webhook signing
 The signature is `X-Signature: t=<unix seconds>,v1=<hex>`, where `hex = HMAC_SHA256(secret, f"{t}." + raw_body)`. Sign the exact bytes sent; changing whitespace after signing invalidates the signature. Webhook `id` is the idempotency key and `data.amount` must exactly match the order total (2 decimal places).
@@ -111,12 +111,19 @@ The signature is `X-Signature: t=<unix seconds>,v1=<hex>`, where `hex = HMAC_SHA
 `PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED`; cancellation is permitted before pickup. Payment must succeed before the restaurant can accept. When READY, the worker offers to the closest online rider in radius with remaining capacity. A pending offer blocks another offer for that order until it expires or is accepted. Accept requests use a row lock where supported plus a conditional order update; only the first successful compare-and-set can claim the order. A successful assignment marks competing pending offers lost.
 
 ## Deployment checklist
-1. Use managed PostgreSQL and configure a long random `JWT_SECRET`.
-2. Set `ENABLE_EVAL_ACTORS=true` only for the evaluator window; otherwise keep it false.
-3. Set `PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test` exactly for this challenge.
-4. Keep the API live through the evaluation period and verify `/health` and `/docs` from an incognito browser.
-5. Never commit `.env`, credentials, real customer data, or webhook secrets beyond the required evaluator secret. Rotate secrets after evaluation.
-6. Configure a persistent Redis service and run at least one independent worker process. Consumer groups reclaim pending messages; database uniqueness and conditional updates remain the correctness boundary.
+1. The public source repository is [ambatieswar/tomato-live](https://github.com/ambatieswar/tomato-live).
+2. Use managed PostgreSQL and configure a long random `JWT_SECRET`.
+3. Set `ENABLE_EVAL_ACTORS=true` only for the evaluator window; otherwise keep it false.
+4. Set `PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test` exactly for this challenge.
+5. Verify `/health`, `/docs`, and a complete order journey from outside the deployment environment before sharing a live-demo URL.
+6. Never commit `.env`, credentials, or real customer data. Keep only the required challenge webhook secret and rotate secrets after evaluation.
+7. Configure a persistent Redis service and run at least one independent worker process. Consumer groups reclaim pending messages; database uniqueness and conditional updates remain the correctness boundary.
+
+## Vercel deployment
+
+There is no Vercel project or verified public demo URL yet. Vercel supports FastAPI on its Python runtime and Redis-polling workers through Vercel Daemons (currently public beta), so the full app can run on Vercel with persistent PostgreSQL and Redis services. This repository does not yet include Vercel deployment configuration; the project must be imported/configured and its runtime variables set before deploying. Do not use the default SQLite database for a hosted deployment.
+
+Set `DATABASE_URL`, `REDIS_URL`, a long random `JWT_SECRET`, and `PAYMENT_WEBHOOK_SECRET` in the Vercel project. Run Alembic migrations against the hosted PostgreSQL database, and keep `ENABLE_EVAL_ACTORS=false` except during an authorized evaluation. Check current Daemon quotas before enabling a continuously running worker: Hobby has no Daemon fee but has monthly CPU and provisioned-memory quotas, after which Vercel stops the Daemon. See [Vercel FastAPI deployment](https://vercel.com/docs/frameworks/backend/fastapi), [Vercel Daemons](https://vercel.com/docs/daemons), and [Daemon limits and pricing](https://vercel.com/docs/daemons/limits).
 
 ## Known engineering trade-offs
 - Location ingestion mirrors latest positions to Redis GEO for radius queries and keeps current coordinates plus bounded diagnostic history in PostgreSQL.
@@ -125,8 +132,8 @@ The signature is `X-Signature: t=<unix seconds>,v1=<hex>`, where `hex = HMAC_SHA
 - Redis Streams delivery is at-least-once; a worker failure can lead to redelivery. Database conditional claims, capacity reservations, and unique constraints make reprocessing safe.
 
 ## Before submission
-- Create a new **public** GitHub repository after the challenge unlock time, commit all source and tests, and verify no secrets are tracked.
-- Deploy API + PostgreSQL, then test every endpoint against the live URL.
+- Confirm the public repository contains the final source and tests, and verify no credentials or real customer data are tracked.
+- Deploy the API, PostgreSQL, Redis, and dispatch worker; verify `/health`, `/docs`, and the complete order journey against the public URL before sharing it.
 - Add a 2–3 minute screen recording or screenshots if the platform allows it; be ready to explain the race guard, timeout recovery, webhook signature, and location write path.
 
 ## Tests
@@ -200,7 +207,7 @@ The Docker API command applies migrations before startup. Docker Compose separat
 
 - API, JWT role checks, order state machine, idempotency, signed payments, SSE, deterministic grounded support, and the same-origin showcase dashboard: implemented and covered by local tests.
 - PostgreSQL assignment/capacity concurrency, Redis GEO candidate search, Redis Streams worker, Alembic: integration-tested locally.
-- Public hosting and availability through Jan 31: not configured by this repository; deploy with your hosting provider and verify its public URL before submission.
+- Public hosting: not deployed or verified. The local dashboard and API are available through the documented local setup.
 
 ## AI usage
 
