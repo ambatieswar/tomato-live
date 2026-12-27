@@ -12,6 +12,9 @@ from .main import dispatch_ready_order
 
 STREAM = "tomato:dispatch"
 GROUP = "tomato-dispatch-workers"
+READ_BLOCK_MS = 10_000
+RECLAIM_INTERVAL_SECONDS = 30
+RECONCILE_INTERVAL_SECONDS = 30
 logger = logging.getLogger(__name__)
 
 
@@ -29,19 +32,29 @@ async def run():
     client = redis.Redis.from_url(settings.redis_url, decode_responses=True)
     ensure_group(client)
     consumer = f"worker-{time.time_ns()}"
+    last_reclaim = 0.0
+    last_reconcile = 0.0
 
     while True:
         try:
-            _, reclaimed, _ = client.xautoclaim(
-                STREAM, GROUP, consumer, min_idle_time=5000, start_id="0-0", count=100
-            )
-            entries = [(STREAM, reclaimed)] if reclaimed else client.xreadgroup(
-                GROUP, consumer, {STREAM: ">"}, count=100, block=1000
-            )
+            now = time.monotonic()
+            entries = []
+            if now - last_reclaim >= RECLAIM_INTERVAL_SECONDS:
+                _, reclaimed, _ = client.xautoclaim(
+                    STREAM, GROUP, consumer, min_idle_time=5000, start_id="0-0", count=100
+                )
+                last_reclaim = now
+                if reclaimed:
+                    entries = [(STREAM, reclaimed)]
             if not entries:
-                with SessionLocal() as db:
-                    dispatch_ready_order(db)
-                await asyncio.sleep(0.5)
+                entries = client.xreadgroup(
+                    GROUP, consumer, {STREAM: ">"}, count=100, block=READ_BLOCK_MS
+                )
+            if not entries:
+                if time.monotonic() - last_reconcile >= RECONCILE_INTERVAL_SECONDS:
+                    with SessionLocal() as db:
+                        dispatch_ready_order(db)
+                    last_reconcile = time.monotonic()
                 continue
             for _, messages in entries:
                 for message_id, fields in messages:
