@@ -121,9 +121,11 @@ The signature is `X-Signature: t=<unix seconds>,v1=<hex>`, where `hex = HMAC_SHA
 
 ## Vercel deployment
 
-There is no verified public demo URL yet. Vercel supports FastAPI on its Python runtime and Redis-polling workers through Vercel Daemons (currently public beta). This repository configures the API service and a single 1-GiB dispatch-worker Daemon in `vercel.json`; the worker image is built from `Dockerfile.worker`. The Vercel project still needs persistent PostgreSQL and Redis services and their environment variables. Do not use the default SQLite database for a hosted deployment.
+The verified Vercel Production dashboard is [tomato-live-xi.vercel.app](https://tomato-live-xi.vercel.app), with API docs at `/docs`. The API health endpoint, documentation, and dashboard have returned HTTP 200. Vercel supports FastAPI on its Python runtime and Redis-polling workers through Vercel Daemons (currently public beta). This repository configures the API service and a single 1-GiB dispatch-worker Daemon in `vercel.json`; the worker image is built from `Dockerfile.worker`. The deployed project uses managed Neon PostgreSQL and Upstash Redis in the `iad1` region. Do not use the default SQLite database for a hosted deployment.
 
-Set `DATABASE_URL`, `REDIS_URL`, a long random `JWT_SECRET`, and `PAYMENT_WEBHOOK_SECRET` in the Vercel project's Production environment. For a small hosted database, set `DATABASE_POOL_SIZE=2` and `DATABASE_MAX_OVERFLOW=1` to keep each API/worker process from opening the local development defaults of up to 40 connections. Run Alembic migrations against the hosted PostgreSQL database, and keep `ENABLE_EVAL_ACTORS=false` except during an authorized evaluation. The Daemon region is set to `iad1`; change it in `vercel.json` to match the hosted database region. Check current Daemon quotas before enabling a continuously running worker: Hobby has no Daemon fee but has monthly CPU and provisioned-memory quotas, after which Vercel stops the Daemon. See [Vercel FastAPI deployment](https://vercel.com/docs/frameworks/backend/fastapi), [Vercel Daemons](https://vercel.com/docs/daemons), and [Daemon limits and pricing](https://vercel.com/docs/daemons/limits).
+The Production environment uses `DATABASE_URL`, `REDIS_URL`, a generated `JWT_SECRET`, and `PAYMENT_WEBHOOK_SECRET`. `DATABASE_POOL_SIZE=2` and `DATABASE_MAX_OVERFLOW=1` limit connections per API/worker process. Alembic migrations have been applied to the hosted PostgreSQL database. Set `ENABLE_EVAL_ACTORS=true` only for the evaluation window: it exposes unauthenticated test-actor creation and stores generated records in the database; disable it after evaluation. The worker blocks on Redis reads for 10 seconds and reclaims pending messages every 30 seconds to reduce idle command use.
+
+These are free-tier demo resources, not a production SLA: Neon Free includes 100 CU-hours and 1 GB storage per project per month; Upstash Redis Free includes 500,000 commands and 250 MB per month; Vercel Hobby Daemons include 5 active CPU-hours and 420 GB-hours of provisioned memory per month. When limits are reached, the database, Redis requests, or worker can suspend or stop; no paid plan or Upstash auto-upgrade is configured. See [Neon plans](https://neon.com/docs/introduction/plans), [Upstash Redis billing](https://upstash.com/docs/redis/overall/billing), [Vercel FastAPI deployment](https://vercel.com/docs/frameworks/backend/fastapi), [Vercel Daemons](https://vercel.com/docs/daemons), and [Daemon limits and pricing](https://vercel.com/docs/daemons/limits).
 
 ## Known engineering trade-offs
 - Location ingestion mirrors latest positions to Redis GEO for radius queries and keeps current coordinates plus bounded diagnostic history in PostgreSQL.
@@ -132,8 +134,9 @@ Set `DATABASE_URL`, `REDIS_URL`, a long random `JWT_SECRET`, and `PAYMENT_WEBHOO
 - Redis Streams delivery is at-least-once; a worker failure can lead to redelivery. Database conditional claims, capacity reservations, and unique constraints make reprocessing safe.
 
 ## Before submission
+
 - Confirm the public repository contains the final source and tests, and verify no credentials or real customer data are tracked.
-- Deploy the API, PostgreSQL, Redis, and dispatch worker; verify `/health`, `/docs`, and the complete order journey against the public URL before sharing it.
+- Verify `/health`, `/docs`, and the complete order journey against the public URL; disable evaluator actors after the evaluation window.
 - Add a 2–3 minute screen recording or screenshots if the platform allows it; be ready to explain the race guard, timeout recovery, webhook signature, and location write path.
 
 ## Tests
@@ -207,7 +210,7 @@ The Docker API command applies migrations before startup. Docker Compose separat
 
 - API, JWT role checks, order state machine, idempotency, signed payments, SSE, deterministic grounded support, and the same-origin showcase dashboard: implemented and covered by local tests.
 - PostgreSQL assignment/capacity concurrency, Redis GEO candidate search, Redis Streams worker, Alembic: integration-tested locally.
-- Public hosting: not deployed or verified. The local dashboard and API are available through the documented local setup.
+- Public hosting: deployed at [tomato-live-xi.vercel.app](https://tomato-live-xi.vercel.app); `/health`, `/docs`, and the dashboard return HTTP 200. The full public demo flow still needs verification after the evaluator setting is deployed.
 
 ## AI usage
 
